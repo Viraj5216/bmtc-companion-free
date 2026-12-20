@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: bmtc-companion-free
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: BMTC_DATABASE
+        value: /app/data/bmtc.sqlite
+      - key: BMTC_ID_MAP
+        value: /app/data/mappings/reclaim_city_ids.json

@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.git
+**/__pycache__/
+**/node_modules/
+**/dist/
+data/bmtc.sqlite*
+
+.DS_Store
+
+app/Archive.zip
