@@ -1,5 +1,4 @@
-import { useState } from 'react'
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { motion, useReducedMotion } from 'framer-motion'
 import { ArrowRight, BusFront, ChevronDown, Clock3, Footprints } from 'lucide-react'
 import type { DownstreamGuarantee, JourneyOption } from '../lib/types'
 
@@ -46,8 +45,7 @@ function downstreamText(proof: DownstreamGuarantee) {
   return 'The live bus route variants do not yet establish whether it serves ' + target + '.'
 }
 
-export function JourneyCard({ option, index = 0 }: { option: JourneyOption; index?: number }) {
-  const [expanded, setExpanded] = useState(false)
+export function JourneyCard({ option, index = 0, nowMs }: { option: JourneyOption; index?: number; nowMs: number }) {
   const reducedMotion = useReducedMotion()
   const allArrivals = option.live?.arrivals ?? []
   const allVehicles = option.live?.vehicles ?? []
@@ -58,10 +56,15 @@ export function JourneyCard({ option, index = 0 }: { option: JourneyOption; inde
   const duration = option.scheduled?.duration_seconds
   const departureValue = option.scheduled?.departure_at || option.scheduled?.departure_time
   const arrivalValue = option.scheduled?.arrival_at || option.scheduled?.arrival_time
+  const arrivalMs = arrivalValue?.includes('T') ? Date.parse(arrivalValue) : NaN
+  const liveTotalMinutes = option.live_first_leg && Number.isFinite(arrivalMs) && arrivalMs >= nowMs
+    ? Math.ceil((arrivalMs - nowMs) / 60_000) : null
   const departureDay = serviceDayLabel(option.scheduled?.departure_at)
   const arrivalDay = serviceDayLabel(option.scheduled?.arrival_at)
   const stopSequence = option.stop_sequence ?? []
-  const routeCode = (option.route_name ?? option.route_id ?? 'BMTC').split(/\s+/)[0]
+  const routeCode = option.legs?.length && option.legs.length > 1
+    ? option.legs.map(leg => leg.route_name || leg.route_id).join(' → ')
+    : option.route_name || option.route_id || 'BMTC'
   const liveFirstLeg = option.live_first_leg && option.legs?.[0]?.classification === 'route_level_live'
     ? option.legs[0] : null
   const boardingEtaSeconds = liveFirstLeg?.live?.vehicles?.[0]?.boarding_eta_seconds ?? option.live_first_leg?.boarding_eta_seconds
@@ -102,12 +105,12 @@ export function JourneyCard({ option, index = 0 }: { option: JourneyOption; inde
 
       <div className="journey-title-row">
         <div className="route-title-group">
-          <h3>{option.route_name || option.route_id || 'BMTC service'}</h3>
-          <p>{option.origin?.name} <ArrowRight size={14} aria-hidden="true" /> {option.destination?.name}</p>
+          <h3>{option.origin?.name} <ArrowRight size={14} aria-hidden="true" /> {option.destination?.name}</h3>
         </div>
         <span className="transfer-tag">{journeyTypeLabel}</span>
       </div>
 
+      {option.live_first_leg?.registration && <p className="journey-plate">Plate · <strong>{option.live_first_leg.registration}</strong></p>}
       <div className="time-grid">
         <div className="time-block">
           <span className="eyebrow">{liveFirstLeg ? hasBoardingEta ? 'LIVE ETA AT BOARDING STOP' : 'LIVE BUS NEAR START' : 'SCHEDULED DEPARTURE'}</span>
@@ -117,16 +120,18 @@ export function JourneyCard({ option, index = 0 }: { option: JourneyOption; inde
         </div>
         <div className="time-arrow" aria-hidden="true"><span /></div>
         <div className="time-block"><span className="eyebrow">{liveFirstLeg ? journeyType === 'ride_walk' ? 'ESTIMATED ARRIVAL · BUS + WALK' : journeyType === 'transfer' ? 'SCHEDULED ARRIVAL · IF CONNECTION WORKS' : 'ESTIMATED ARRIVAL · TIMETABLE RUNNING TIME' : 'SCHEDULED ARRIVAL'}</span><strong>{clock(arrivalValue)}{arrivalDay && arrivalDay !== departureDay && <small className="schedule-day-tag">{arrivalDay}</small>}</strong><span>{option.destination?.name}</span>{liveFirstLeg && journeyType === 'direct' && <small>Estimate only · not a live destination prediction</small>}{option.guidance?.arrives_tomorrow && <small className="arrival-tomorrow">Arrives tomorrow</small>}</div>
-        <div className="duration-block"><Clock3 size={15} aria-hidden="true" /><span>{journeyType === 'ride_walk' ? `~${estimatedRideMinutes ?? '—'} min by bus + ${option.walking_minutes ?? option.final_walk?.walk_minutes ?? '—'} min walk estimate` : liveFirstLeg ? journeyType === 'transfer' ? `~${estimatedRideMinutes ?? '—'} min to interchange · estimate` : `~${estimatedRideMinutes ?? '—'} min · scheduled running-time estimate` : typeof duration === 'number' ? `${Math.round(duration / 60)} min` : 'Duration unavailable'}</span></div>
+        <div className="duration-block"><Clock3 size={15} aria-hidden="true" /><span>{liveTotalMinutes !== null ? `~${liveTotalMinutes} min total · estimate` : journeyType === 'ride_walk' ? `~${estimatedRideMinutes ?? '—'} min by bus + ${option.walking_minutes ?? option.final_walk?.walk_minutes ?? '—'} min walk estimate` : liveFirstLeg ? journeyType === 'transfer' ? `~${estimatedRideMinutes ?? '—'} min to interchange · estimate` : `~${estimatedRideMinutes ?? '—'} min · scheduled running-time estimate` : typeof duration === 'number' ? `${Math.round(duration / 60)} min` : 'Duration unavailable'}</span></div>
       </div>
       {option.final_walk && <div className="journey-final-walk"><Footprints size={16} aria-hidden="true" /><span>Alight at <strong>{option.final_walk.from_stop.name}</strong>; walk about {option.final_walk.distance_m} m straight-line (about {option.final_walk.walk_minutes} min) to {option.final_walk.to_stop.name}. Pedestrian path, crossings and flyovers are not verified.</span></div>}
-      {liveFirstLeg && <details className="journey-data-note"><summary>Live and journey details</summary>
-        {(option.live_first_leg?.registration || option.live_first_leg?.vehicle_id) && <p>{option.live_first_leg.registration ? `Plate · ${option.live_first_leg.registration}` : `Vehicle ID · ${option.live_first_leg.vehicle_id}`}</p>}
+      <details className="journey-card-details">
+        <summary>View journey details <ChevronDown size={16} aria-hidden="true" /></summary>
+      {liveFirstLeg && <div className="journey-data-note">
+        {!option.live_first_leg?.registration && option.live_first_leg?.vehicle_id && <p>Vehicle ID · {option.live_first_leg.vehicle_id}</p>}
         {nextBuses.length > 0 && <p>Next buses: {nextBuses.map(bus => `${bus.registration || bus.vehicle_id || 'Bus'}${typeof bus.boarding_eta_seconds === 'number' ? ` · ${Math.ceil(bus.boarding_eta_seconds / 60)} min` : ''}`).join('; ')}</p>}
         {option.live_first_leg?.direction_towards && <p>Feed destination: {option.live_first_leg.direction_towards}. Direction matched to one exact ordered timetable pattern; this bus’s trip is not identified.</p>}
         <p>{journeyType === 'transfer' ? `${hasBoardingEta && !confirmedFeedMinuteEta ? 'The route ETA is provisional. ' : ''}Timing to the interchange uses scheduled running times. A scheduled connection is not guaranteed.` : `${hasBoardingEta && !confirmedFeedMinuteEta ? 'The route ETA is provisional. ' : ''}Arrival time uses a timetable running-time estimate, not a live destination prediction.`}</p>
         {option.downstream_guarantees?.map((proof,index) => <p key={(proof.display_target || proof.target_stop || 'target') + index}>{downstreamText(proof)}</p>)}
-      </details>}
+      </div>}
 
       {(option.legs?.length ?? 0) > 1 && (
         <div className="journey-legs" aria-label="Scheduled transfer legs">
@@ -140,41 +145,31 @@ export function JourneyCard({ option, index = 0 }: { option: JourneyOption; inde
               <div className="journey-leg-heading"><strong>{leg.route_name || leg.route_id}</strong><span className={`leg-status ${legTripLive || legRouteLive ? 'leg-status-live' : legUnverified ? 'leg-status-unverified' : ''}`}>{legTripLive ? 'Live' : legRouteLive ? 'Live · trip unknown' : legUnverified ? 'Unverified' : 'Scheduled'}</span></div>
               {legRouteLive && liveFirstLeg ? <div className="journey-leg-times"><span>{leg.origin.name}</span><ArrowRight size={14} aria-hidden="true" /><span>{leg.destination.name} · est. arrival {clock(leg.live?.estimated_transfer_arrival_at)}</span></div> : <div className="journey-leg-times"><span>{clock(leg.scheduled?.departure_at || leg.scheduled?.departure_time)} · {leg.origin.name}</span><ArrowRight size={14} aria-hidden="true" /><span>{clock(leg.scheduled?.arrival_at || leg.scheduled?.arrival_time)} · {leg.destination.name}</span></div>}
               {leg.transfer_after?.type === 'walk' ? <div className="journey-leg-wait walk-transfer"><Footprints size={15} aria-hidden="true" /><span>Walk about {leg.transfer_after.walk_minutes ?? 0} min ({leg.transfer_after.distance_m ?? 0} m straight-line) to {leg.transfer_after.to_stop_name || leg.destination.name}</span></div> : legRouteLive && leg.transfer_after?.wait_seconds != null ? <small className="journey-leg-wait">About {Math.ceil(leg.transfer_after.wait_seconds / 60)} min scheduled wait</small> : waitMinutes !== null && <small className="journey-leg-wait">Wait about {waitMinutes} min</small>}
-              {(leg.transfer_after?.next_bus_if_missed_minutes != null || leg.guidance?.last_bus_warning) && <details className="journey-data-note"><summary>Transfer details</summary>
+              {(leg.transfer_after?.next_bus_if_missed_minutes != null || leg.guidance?.last_bus_warning) && <div className="journey-data-note">
                 {leg.transfer_after?.next_bus_if_missed_minutes != null && <p>If missed, next {leg.transfer_after.next_bus_if_missed_route_name || 'bus'} in {leg.transfer_after.next_bus_if_missed_minutes} min.</p>}
                 {leg.guidance?.last_bus_warning && <p>{leg.guidance.last_bus_warning}</p>}
-              </details>}
+              </div>}
               {leg.scheduled?.arrives_tomorrow && <small className="arrival-tomorrow">This leg arrives tomorrow.</small>}
             </div>
           })}
         </div>
       )}
 
-      {option.transfers > 0 && <details className="journey-data-note"><summary>Timing and walking notes</summary><p>Transfer times are timetable estimates; connections are not guaranteed. Walking distances are straight-line estimates, not walking directions.</p></details>}
+      {option.transfers > 0 && <div className="journey-data-note"><p>Transfer times are timetable estimates. Connections are not guaranteed. Walking distances are straight-line estimates.</p></div>}
 
-      {stopSequence.length > 0 && (
-        <>
-          <button className="timeline-toggle" type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
-            <span>{expanded ? 'Hide' : 'View'} {stopSequence.length} ordered stops</span>
-            <ChevronDown size={16} className={expanded ? 'chevron-up' : ''} aria-hidden="true" />
-          </button>
-          <AnimatePresence initial={false}>
-            {expanded && (
-              <motion.div className="timeline-panel" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: reducedMotion ? 0 : 0.24 }}>
-                <ol className="stop-timeline">
-                  {stopSequence.map((stop, stopIndex) => (
-                    <li key={`${stop.id}-${stopIndex}`} className={`${stop.id === option.origin?.id ? 'timeline-origin' : ''} ${stop.id === option.destination?.id ? 'timeline-destination' : ''}`}>
-                      <span className="timeline-node" aria-hidden="true" /><span>{stop.name}</span>
-                      {(stop.id === option.origin?.id || stop.id === option.destination?.id) && <small>{stop.id === option.origin?.id ? 'Board' : 'Alight'}</small>}
-                    </li>
-                  ))}
-                </ol>
-                <p className="timeline-note">Stop order only; it does not show or verify the road taken.</p>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </>
-      )}
+      {stopSequence.length > 0 && <div className="timeline-panel">
+        <strong>{stopSequence.length} ordered stops</strong>
+        <ol className="stop-timeline">
+          {stopSequence.map((stop, stopIndex) => (
+            <li key={`${stop.id}-${stopIndex}`} className={`${stop.id === option.origin?.id ? 'timeline-origin' : ''} ${stop.id === option.destination?.id ? 'timeline-destination' : ''}`}>
+              <span className="timeline-node" aria-hidden="true" /><span>{stop.name}</span>
+              {(stop.id === option.origin?.id || stop.id === option.destination?.id) && <small>{stop.id === option.origin?.id ? 'Board' : 'Alight'}</small>}
+            </li>
+          ))}
+        </ol>
+        <p className="timeline-note">Stop order only. The road taken is not verified.</p>
+      </div>}
+      </details>
     </motion.article>
   )
 }

@@ -86,6 +86,7 @@ def _get_stop_suggestion_index():
 class PlanRequest(BaseModel):
     origin: str = Field(min_length=2)
     destination: str = Field(min_length=2)
+    departure_at: str | None = Field(default=None,min_length=10,max_length=64)
     via_stop: str | None = Field(default=None,min_length=2,max_length=120)
     max_transfers: int = Field(default=2, ge=0, le=3)
     max_transfer_wait_minutes: int = Field(default=30, ge=1, le=45)
@@ -191,7 +192,9 @@ def journeys(body: PlanRequest):
     try:
         return journey_service.search(body.origin, body.destination, max_transfers=body.max_transfers,
             max_transfer_wait_seconds=body.max_transfer_wait_minutes*60,max_walk_m=body.max_walk_m,
-            via_stop=body.via_stop)
+            via_stop=body.via_stop,departure_at=body.departure_at)
+    except ValueError as e:
+        raise HTTPException(422,str(e))
     except AmbiguousStop as e:
         raise HTTPException(409, {"error": str(e), "matches": e.matches})
     except NoSuchStop as e:
@@ -222,7 +225,9 @@ def scheduled_journeys(body: PlanRequest):
     try:
         return journey_service.scheduled_search(body.origin, body.destination, max_transfers=body.max_transfers,
             max_transfer_wait_seconds=body.max_transfer_wait_minutes*60,max_walk_m=body.max_walk_m,
-            via_stop=body.via_stop)
+            via_stop=body.via_stop,departure_at=body.departure_at)
+    except ValueError as e:
+        raise HTTPException(422,str(e))
     except AmbiguousStop as e:
         raise HTTPException(409, {"error": str(e), "matches": e.matches})
     except NoSuchStop as e:
@@ -311,7 +316,7 @@ def live_arrivals(stop: str):
 
 @app.get("/live/nearby-buses")
 def live_nearby_buses(stop: str, radius_m: int = Query(default=1200, ge=250, le=3000)):
-    """Current Namma vehicle positions within a bounded radius of a BMTC stop."""
+    """Current Reclaim City vehicle positions within a bounded radius of a BMTC stop."""
     try:
         return journey_service.nearby_live_buses_at_stop(stop,radius_m)
     except AmbiguousStop as e:

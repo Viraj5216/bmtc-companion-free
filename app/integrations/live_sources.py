@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime, timezone
-import os
 import logging
 import threading
 import time
@@ -43,7 +42,7 @@ class RequestBudget:
 
     @classmethod
     def pace(cls) -> None:
-        # 2 requests/second total across both providers and all clients.
+        # Keep public-feed requests polite across all clients in this process.
         with cls._pace_lock:
             delay = .5 - (time.monotonic() - cls._last_request)
             if delay > 0:
@@ -155,22 +154,6 @@ class RequestBudget:
 DEFAULT_REQUEST_BUDGET=RequestBudget()
 
 
-class DirectNammaSource:
-    name = "bmtc_direct"
-
-    def __init__(self, service):
-        self.service = service
-
-    def near_stop(self, latitude: float, longitude: float, radius_m: int) -> dict[str, Any]:
-        return self.service.nearby_buses(latitude, longitude, radius_m)
-
-    def status(self) -> dict[str, Any]:
-        return self.service.public_status()
-
-    def route_vehicles(self, route_id: str) -> dict[str, Any]:
-        return self.service.route_vehicles(route_id)
-
-
 class ReclaimCitySource:
     """Adapter for the published Bengaluru GTFS-Realtime JSON feeds."""
     name = "reclaim_city"
@@ -280,29 +263,12 @@ class ReclaimCitySource:
             "buses": buses, "error": None}
 
 
-class DisabledOfficialGtfsRt:
-    """Configuration-only placeholder until BMTC publishes an official URL."""
-    name = "official_gtfs_rt"
-
-    def near_stop(self, latitude: float, longitude: float, radius_m: int) -> dict[str, Any]:
-        return {"status": "disabled", "source": self.name, "buses": [], "error": "official_feed_not_configured"}
-
-    def status(self) -> dict[str, Any]:
-        return {"status": "disabled", "source": self.name}
-
-    def route_vehicles(self, route_id: str) -> dict[str, Any]:
-        return {"status":"disabled","source":self.name,"vehicles":[],"error":"official_feed_not_configured"}
-
-
 class LiveSourceSelector:
     """Use source order as a tie-break; prefer fresh and more complete data."""
     def __init__(self, sources: dict[str, LiveSource], budget: RequestBudget | None = None):
         self.sources = sources
         self.budget = budget or RequestBudget()
-        configured = os.getenv("LIVE_SOURCE_ORDER", "bmtc_direct").split(",")
-        # Environment configuration may prioritize configured sources, but it
-        # cannot activate a provider that production did not register.
-        self.order = [name.strip() for name in configured if name.strip() in sources]
+        self.order = ["reclaim_city"] if "reclaim_city" in sources else []
 
     def _ready(self,name: str,source: LiveSource) -> bool:
         state=self.budget.fetch(name,"status",source.status,timeout=10)
@@ -311,8 +277,6 @@ class LiveSourceSelector:
     def near_stop(self, latitude: float, longitude: float, radius_m: int) -> dict[str, Any]:
         results = []
         for name in self.order:
-            if os.getenv(f"LIVE_{name.upper()}_ENABLED", "true").casefold() != "true":
-                continue
             source = self.sources.get(name)
             if source is None or not self._ready(name,source):
                 continue
@@ -342,35 +306,6 @@ class LiveSourceSelector:
                         str(current_bus["registration"])==str(bus["registration"]))),None)
                 if current_key is not None:
                     current = chosen_buses[current_key]
-                    # A fresh, exact vehicle identity from Reclaim may add a
-                    # trip hint to Namma. Keep its provenance explicit and
-                    # never join on route label, coordinates, or fuzzy plates.
-                    current_source=str(current.get("source") or chosen.get("source") or "")
-                    other_source=str(bus.get("source") or other.get("source") or "")
-                    if "namma" in current_source.casefold() and other_source == "reclaim_city":
-                        same_identity=(current.get("vehicle_id") and bus.get("vehicle_id") and
-                            str(current["vehicle_id"])==str(bus["vehicle_id"])) or (
-                            current.get("registration") and bus.get("registration") and
-                            str(current["registration"])==str(bus["registration"]))
-                        reclaim_age=bus.get("gps_age_seconds")
-                        try: reclaim_fresh=reclaim_age is not None and 0<=float(reclaim_age)<=120
-                        except (TypeError,ValueError): reclaim_fresh=False
-                        try: namma_fresh=0<=float(current.get("gps_age_seconds",10**9))<=120
-                        except (TypeError,ValueError): namma_fresh=False
-                        if (same_identity and reclaim_fresh and namma_fresh and
-                                bus.get("trip_mapping")=="VERIFIED" and bus.get("local_trip_id")):
-                            current["reclaim_trip_identity"]={
-                                "local_trip_id":str(bus["local_trip_id"]),
-                                "source_trip_id":bus.get("trip_id"),
-                                "source_route_id":bus.get("route_id"),
-                                "local_stop_id":bus.get("local_stop_id"),
-                                "current_stop_sequence":bus.get("current_stop_sequence"),
-                                "gps_age_seconds":float(reclaim_age),
-                                "evidence_label":"trip inferred by Reclaim City",
-                                "evidence_status":"verified_in_source"}
-                        elif same_identity and bus.get("local_trip_id"):
-                            current.setdefault("cross_source_evidence_rejected",[]).append(
-                                "Reclaim City identity was stale or its trip mapping was not verified")
                     # Preserve prior coalescing semantics: only replace a
                     # duplicate feed record when vehicle IDs themselves match.
                     same_vehicle_id=bool(current.get("vehicle_id") and bus.get("vehicle_id") and
@@ -390,8 +325,6 @@ class LiveSourceSelector:
     def route_vehicles(self, route_id: str) -> dict[str, Any]:
         results=[]
         for name in self.order:
-            if os.getenv(f"LIVE_{name.upper()}_ENABLED", "true").casefold()!="true":
-                continue
             source=self.sources.get(name)
             if source is None or not self._ready(name,source):
                 continue

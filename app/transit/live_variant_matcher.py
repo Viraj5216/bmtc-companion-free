@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha1
 from collections import defaultdict, deque
-from itertools import groupby
 from datetime import datetime, timezone
 import math
 import re
@@ -60,29 +59,32 @@ class GTFSVariantIndex:
                 self._by_label.setdefault(label, []).append(variant)
 
     def _load(self) -> tuple[RouteVariant, ...]:
-        # Stream one trip at a time to avoid materializing all stop times.
-        grouped: dict[tuple, dict] = {}
         with sqlite3.connect(self.database) as db:
             rows = db.execute("""SELECT r.route_id,r.short_name,r.long_name,t.direction_id,t.trip_id,
                     st.seq,st.stop_id,s.name,s.lat,s.lon,st.departure,st.arrival
                 FROM routes r JOIN trips t ON t.route_id=r.route_id
                 JOIN stop_times st ON st.trip_id=t.trip_id
-                JOIN stops s ON s.stop_id=st.stop_id
-                ORDER BY r.route_id,t.trip_id,st.seq""")
-            for identity, trip_rows in groupby(rows, key=lambda row: row[:5]):
-                route_id,short,long_name,direction,trip_id = identity
-                route_id,short,long_name,trip_id = str(route_id),str(short or ""),str(long_name or ""),str(trip_id)
-                direction = str(direction) if direction is not None else None
-                raw = list(trip_rows)
-                if len(raw)<2:
-                    continue
-                stops=tuple(PatternStop(str(row[6]),str(row[7]),row[8],row[9]) for row in raw)
-                key=(route_id,direction,tuple(stop.stop_id for stop in stops))
-                start=raw[0][11] or raw[0][10] or ""
-                item=grouped.setdefault(key,{"short":short,"long":long_name,"stops":stops,"trips":[],"starts":[]})
-                item["trips"].append(trip_id)
-                if start:
-                    item["starts"].append((trip_id,str(start)))
+                JOIN stops s ON s.stop_id=st.stop_id""").fetchall()
+        # trip -> its ordered sequence, then pattern signature -> trip IDs.
+        route_trips: dict[tuple[str, str | None, str, str, str], list[tuple]] = {}
+        for route_id, short, long_name, direction, trip, seq, stop_id, name, lat, lon, departure, arrival in rows:
+            key=(str(route_id), str(direction) if direction is not None else None,
+                 str(short or ""), str(long_name or ""), str(trip))
+            route_trips.setdefault(key, []).append((int(seq),str(stop_id),str(name),lat,lon,departure,arrival))
+        grouped: dict[tuple, dict] = {}
+        for (route_id,direction,short,long_name,trip_id), raw_stops in route_trips.items():
+            raw_stops.sort(key=lambda row:row[0])
+            stops=tuple(PatternStop(stop_id,name,lat,lon)
+                for _,stop_id,name,lat,lon,_,_ in raw_stops)
+            if len(stops)<2:
+                continue
+            key=(route_id,direction,tuple(stop.stop_id for stop in stops))
+            first=raw_stops[0]
+            start=first[5] or first[6] or ""
+            item=grouped.setdefault(key,{"short":short,"long":long_name,"stops":stops,"trips":[],"starts":[]})
+            item["trips"].append(trip_id)
+            if start:
+                item["starts"].append((trip_id,str(start)))
         variants=[RouteVariant(route_id,values["short"],values["long"],direction,
                     values["stops"],tuple(sorted(values["trips"])),tuple(sorted(values["starts"])))
             for (route_id,direction,_),values in grouped.items()]

@@ -1,0 +1,31 @@
+{
+  "fixture_type": "synthetic_only",
+  "notice": "All route labels, stop IDs/names, coordinates, vehicle IDs, timestamps and observations below are invented test data. They are not BMTC records and contain no ETA claims.",
+  "stops": [
+    {"id":"a","name":"Stop A","lat":12.0,"lon":77.0},
+    {"id":"b","name":"Stop B","lat":12.0,"lon":77.001},
+    {"id":"c","name":"Stop C","lat":12.0,"lon":77.002},
+    {"id":"d","name":"Stop D","lat":12.0,"lon":77.003},
+    {"id":"e","name":"Stop E","lat":12.001,"lon":77.002}
+  ],
+  "routes": [
+    {"route_id":"synthetic-line-x","short_name":"Line X","long_name":"Stop A to Stop D","direction_id":"0","trip_id":"sx-forward","stops":["a","b","c","d"]},
+    {"route_id":"synthetic-line-x","short_name":"Line X","long_name":"Stop A to Stop E","direction_id":"0","trip_id":"sx-branch","stops":["a","b","c","e"]},
+    {"route_id":"synthetic-line-x","short_name":"Line X","long_name":"Stop D to Stop A","direction_id":"1","trip_id":"sx-reverse","stops":["d","c","b","a"]}
+  ],
+  "observations": {
+    "shared_trunk": [
+      {"vehicle_id":"synthetic-bus-1","route_name":"Line X","latitude":12.0,"longitude":77.0005,"next_stop_name":"Stop B","gps_timestamp":"2026-01-01T12:00:00Z"}
+    ],
+    "branch_resolved": [
+      {"vehicle_id":"synthetic-bus-1","route_name":"Line X","latitude":12.0,"longitude":77.0015,"next_stop_name":"Stop C","gps_timestamp":"2026-01-01T12:00:20Z"},
+      {"vehicle_id":"synthetic-bus-1","route_name":"Line X","latitude":12.0002,"longitude":77.002,"next_stop_name":"Stop E","gps_timestamp":"2026-01-01T12:00:40Z"}
+    ],
+    "opposite_directions": [
+      {"vehicle_id":"synthetic-bus-forward","route_name":"Line X","latitude":12.0,"longitude":77.0005,"next_stop_name":"Stop B","gps_timestamp":"2026-01-01T12:01:00Z"},
+      {"vehicle_id":"synthetic-bus-reverse","route_name":"Line X","latitude":12.0,"longitude":77.0005,"next_stop_name":"Stop A","gps_timestamp":"2026-01-01T12:01:00Z"}
+    ],
+    "stale": {"vehicle_id":"synthetic-stale","route_name":"Line X","latitude":12.0,"longitude":77.0005,"next_stop_name":"Stop B","gps_timestamp":"2026-01-01T11:50:00Z"},
+    "far_off_pattern": {"vehicle_id":"synthetic-far","route_name":"Line X","latitude":12.02,"longitude":77.02,"next_stop_name":"Stop B","gps_timestamp":"2026-01-01T12:02:00Z"}
+  }
+}

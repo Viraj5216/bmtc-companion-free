@@ -22,4 +22,4 @@ These seven WebP files were cropped from the project owner's pasted reference co
 | `images/majestic-kbs2026.webp` | Aerial view of Kempegowda Bus Station | User-provided screenshot | Source and licence not verified; provided by the project owner. | Screenshot frame cropped; converted to WebP at 611×453. |
 | `images/bmtc-fleet-lineup.webp` | BMTC fleet lineup visual | User-supplied asset | Provided by project owner for BMTC Companion. | Converted to WebP at original 1024×576 proportions; corner watermark removed cleanly. |
 
-Candidate review notes, thumbnail sources, licences and selection reasons are in `frontend/web/PHOTO_CONTACT_SHEET.md`. The existing Streamlit assets were not reused in this app; in particular, the old Sarige photo has a visible social-media watermark.
+Candidate review notes, thumbnail sources, licences and selection reasons are in `frontend/web/PHOTO_CONTACT_SHEET.md`.

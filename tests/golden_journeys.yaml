@@ -1,0 +1,18 @@
+# Golden journey targets from the task. Times are local Asia/Kolkata.
+# These expectations use the locally imported GTFS snapshot; they do not imply
+# that it is the complete or currently active BMTC timetable.
+- origin: Huskur Gate
+  destination: New Horizon College
+  checks:
+    - top_five_contains_direct_route: KIA-8C
+    - top_five_contains_legs: [600-F, "5xx"]
+    - transfer_is_walk_near: Roopena Agrahara
+    - maximum_scheduled_transfer_wait_minutes: 30
+  known_status: walk itinerary not yet surfaced by current bounded search
+- origin: Huskur Gate
+  destination: Majestic
+- origin: Silk Board
+  destination: Electronic City
+- origin: Majestic
+  destination: Whitefield
+- origin: "[my journeys to be added]"

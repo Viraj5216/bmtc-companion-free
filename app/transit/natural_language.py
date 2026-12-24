@@ -28,7 +28,7 @@ def interpret_transit_query(text: str, *, previous_origin: str | None = None,
     query = " ".join(text.split()).strip()
     if not query:
         return TransitIntent("clarify", clarification="Tell me a stop or an origin and destination.")
-    fastest = bool(re.search(r"\b(fastest|quickest|shortest time)\b", query, re.IGNORECASE))
+    fastest = bool(re.search(r"\b(fastest|quickest|shortest time|to reach fast|quickly)\b", query, re.IGNORECASE))
     unsupported_preference = None
     if re.search(r"\b(?:AC|air[ -]?conditioned|aircon)\b",query,re.I):
         unsupported_preference="ac"
@@ -40,6 +40,7 @@ def interpret_transit_query(text: str, *, previous_origin: str | None = None,
         route = re.fullmatch(r"\s*(?:travel\s+)?(.+?)\s+to\s+(.+?)\s*[?.!]*\s*", query, re.IGNORECASE)
     if route:
         origin, destination = _clean(route.group(1)), _clean(route.group(2))
+        destination = re.sub(r"\s+(?:to reach fast|quickly|as soon as possible)$", "", destination, flags=re.I)
         via_match=re.search(r"\s+(?:via|through)\s+(.+)$",destination,re.I)
         via_stop=_clean(via_match.group(1)) if via_match else None
         if via_match:

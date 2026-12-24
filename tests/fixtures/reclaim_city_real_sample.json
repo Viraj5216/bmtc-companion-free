@@ -1,0 +1,283 @@
+{
+  "captured_at": "2026-12-10T12:49:56+05:30",
+  "note": "One genuine feed entity captured and reported in Phase 8; retained as historical parser/integration-test input, not current live data.",
+  "feeds": {
+    "vehicle_positions": {
+      "source_file": "/private/tmp/bmtc_phase8_vehicle_positions.json",
+      "header": {
+        "gtfsRealtimeVersion": "2.0",
+        "incrementality": "FULL_DATASET",
+        "timestamp": "1796887181",
+        "feedVersion": "20261109"
+      },
+      "entity": {
+        "id": "KA51AL6057",
+        "vehicle": {
+          "trip": {
+            "tripId": "Fk40DcsN:59Qf9Rrv",
+            "startDate": "20261210",
+            "scheduleRelationship": "SCHEDULED",
+            "routeId": "BMTC:76cc672bf8bc"
+          },
+          "position": {
+            "latitude": 12.83364,
+            "longitude": 77.68001,
+            "bearing": 162.0
+          },
+          "currentStopSequence": 14,
+          "currentStatus": "IN_TRANSIT_TO",
+          "timestamp": "1796887077",
+          "stopId": "TKjBI4ge",
+          "vehicle": {
+            "id": "KA51AL6057",
+            "label": "KA51AL6057",
+            "licensePlate": "KA51AL6057"
+          }
+        }
+      }
+    },
+    "trip_updates": {
+      "source_file": "/private/tmp/bmtc_phase8_trip_updates.json",
+      "header": {
+        "gtfsRealtimeVersion": "2.0",
+        "incrementality": "FULL_DATASET",
+        "timestamp": "1796887181",
+        "feedVersion": "20261109"
+      },
+      "entity": {
+        "id": "tu-KA51AL6057",
+        "tripUpdate": {
+          "trip": {
+            "tripId": "Fk40DcsN:59Qf9Rrv",
+            "startDate": "20261210",
+            "scheduleRelationship": "SCHEDULED",
+            "routeId": "BMTC:76cc672bf8bc"
+          },
+          "stopTimeUpdate": [
+            {
+              "stopSequence": 14,
+              "arrival": {
+                "delay": -22,
+                "time": "1796887140"
+              },
+              "stopId": "TKjBI4ge",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 15,
+              "arrival": {
+                "delay": -10,
+                "time": "1796887200"
+              },
+              "stopId": "hJXilkKA",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 16,
+              "arrival": {
+                "delay": -38,
+                "time": "1796887260"
+              },
+              "stopId": "yAzsql1G",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 17,
+              "arrival": {
+                "delay": -38,
+                "time": "1796887440"
+              },
+              "stopId": "F8Ad3SAa",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 18,
+              "arrival": {
+                "delay": -56,
+                "time": "1796887620"
+              },
+              "stopId": "ZzOQEW8E",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 19,
+              "arrival": {
+                "delay": -62,
+                "time": "1796887680"
+              },
+              "stopId": "BjUwN5Yg",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 20,
+              "arrival": {
+                "delay": -113,
+                "time": "1796887740"
+              },
+              "stopId": "cArpdDC2",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 21,
+              "arrival": {
+                "delay": -148,
+                "time": "1796887860"
+              },
+              "stopId": "Lado2CCc",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 22,
+              "arrival": {
+                "delay": -138,
+                "time": "1796888040"
+              },
+              "stopId": "Akoa46zL",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 23,
+              "arrival": {
+                "delay": -153,
+                "time": "1796888100"
+              },
+              "stopId": "nwFiVnZT",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 24,
+              "arrival": {
+                "delay": -171,
+                "time": "1796888280"
+              },
+              "stopId": "IS09yJgJ",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 25,
+              "arrival": {
+                "delay": -187,
+                "time": "1796888400"
+              },
+              "stopId": "jXxrDjBs",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 26,
+              "arrival": {
+                "delay": -245,
+                "time": "1796888460"
+              },
+              "stopId": "IieNGQyu",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 27,
+              "arrival": {
+                "delay": -253,
+                "time": "1796888520"
+              },
+              "stopId": "nEOerMDF",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 28,
+              "arrival": {
+                "delay": -279,
+                "time": "1796888640"
+              },
+              "stopId": "9XBe7tti",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 29,
+              "arrival": {
+                "delay": -294,
+                "time": "1796888760"
+              },
+              "stopId": "lBIC04me",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 30,
+              "arrival": {
+                "delay": -270,
+                "time": "1796888880"
+              },
+              "stopId": "jWaO3S8S",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 31,
+              "arrival": {
+                "delay": -280,
+                "time": "1796889000"
+              },
+              "stopId": "4ecFBfeF",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 32,
+              "arrival": {
+                "delay": -258,
+                "time": "1796889060"
+              },
+              "stopId": "ElTUoa1h",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 33,
+              "arrival": {
+                "delay": -249,
+                "time": "1796889120"
+              },
+              "stopId": "QNAqXtTe",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 34,
+              "arrival": {
+                "delay": -334,
+                "time": "1796889180"
+              },
+              "stopId": "0t0L7pGe",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 35,
+              "arrival": {
+                "delay": -324,
+                "time": "1796889240"
+              },
+              "stopId": "r9UMKWzO",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 36,
+              "arrival": {
+                "delay": -352,
+                "time": "1796889300"
+              },
+              "stopId": "iG6w5t0F",
+              "scheduleRelationship": "SCHEDULED"
+            },
+            {
+              "stopSequence": 37,
+              "arrival": {
+                "delay": -372,
+                "time": "1796889360"
+              },
+              "stopId": "W7l2tpIK",
+              "scheduleRelationship": "SCHEDULED"
+            }
+          ],
+          "vehicle": {
+            "id": "KA51AL6057",
+            "label": "KA51AL6057"
+          },
+          "timestamp": "1796887077"
+        }
+      }
+    }
+  }
+}

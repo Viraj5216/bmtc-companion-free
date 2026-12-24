@@ -52,6 +52,7 @@ class Preference(StrEnum):
 class PlanJourneyInput(StrictInput):
     origin: str = Field(min_length=2, max_length=120)
     destination: str = Field(min_length=2, max_length=120)
+    departure_at: str | None = Field(default=None,min_length=10,max_length=64)
     via_stop: str | None = Field(default=None,min_length=2,max_length=120)
     max_transfers: int = Field(default=2, ge=0, le=3)
     max_transfer_wait_minutes: int = Field(default=30, ge=1, le=45)
@@ -84,6 +85,7 @@ class StopScheduleInput(StrictInput):
 class CompareJourneysInput(StrictInput):
     origin: str = Field(min_length=2, max_length=120)
     destination: str = Field(min_length=2, max_length=120)
+    departure_at: str | None = Field(default=None,min_length=10,max_length=64)
     preference: Preference = Preference.balanced
     max_transfers: int = Field(default=2, ge=0, le=3)
     max_transfer_wait_minutes: int = Field(default=30, ge=1, le=45)
@@ -203,8 +205,8 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
      "parameters":{"type":"object","properties":{"topic":{"type":"string","enum":["overview","history","stations","services","passes","fares","contact","all"]}}}},
     {"type":"function", "name":"search_stops", "description":"Find likely BMTC stops from a name, partial name or small spelling error. If ambiguous, return candidates and ask the user which stop they mean.",
      "parameters":{"type":"object","properties":{"query":{"type":"string","description":"Stop name or phrase from the user"}},"required":["query"]}},
-    {"type":"function", "name":"plan_journey", "description":"Plan a journey using the same Reclaim City live stop board and deterministic GTFS planner as the Plan screen. Check the upcoming live arrivals at the origin, then return exact-ID and feed-direction-to-ordered-GTFS matched live-first routes with direct or feasible scheduled continuations, alongside scheduled direct and up to three-change options. The result includes live_arrivals_at_origin for route-specific questions. Never map by route number alone: Reclaim route IDs are usable only when the static feed version matches the recorded ID map, and direction is usable only when feed 'towards' matches the terminal of one unambiguous ordered GTFS pattern. Such matches are route-level; no GTFS trip ID is supplied. Keep the live bus ETA separate from timetable running-time estimates; onward legs and transfer connections are scheduled and not guaranteed. Use when the user asks how to travel, what live option serves a stop, or for an end-to-end route. If they ask to go via a place, pass it as via_stop and rely on returned ordered stops. Use compare_journeys for earliest, quickest or fewest changes.",
-     "parameters":{"type":"object","properties":{"origin":{"type":"string"},"destination":{"type":"string"},"via_stop":{"type":"string","description":"Optional required BMTC stop/interchange the journey must pass through"},"max_transfers":{"type":"integer","description":"Maximum 0 to 3 changes; default 2"},"max_transfer_wait_minutes":{"type":"integer","description":"Preferred maximum transfer wait, default 30 minutes; at most 45 when no option fits"},"max_walk_m":{"type":"integer","enum":[300,600,900],"description":"Maximum straight-line walk between stop groups; default 600 metres"}},"required":["origin","destination"]}},
+    {"type":"function", "name":"plan_journey", "description":"Plan a journey using the same Reclaim City live stop board and deterministic GTFS planner as the Plan screen. Check the upcoming live arrivals at the origin, then return exact-ID and feed-direction-to-ordered-GTFS matched live-first routes with direct or feasible scheduled continuations, alongside scheduled direct and up to three-change options. The result includes live_arrivals_at_origin for route-specific questions. Never map by route number alone: Reclaim route IDs are usable only when the static feed version matches the recorded ID map, and direction is usable only when feed 'towards' matches the terminal of one unambiguous ordered GTFS pattern. Such matches are route-level; no GTFS trip ID is supplied. Keep the live bus ETA separate from timetable running-time estimates; onward legs and transfer connections are scheduled and not guaranteed. Use when the user asks how to travel, what live option serves a stop, or for an end-to-end route. If they ask to go via a place, pass it as via_stop and rely on returned ordered stops. If a departure date/time is requested, pass departure_at as ISO-8601 with Asia/Kolkata offset; this runs a scheduled-only search for that time. Ask whether they mean AM or PM when ambiguous. Use compare_journeys for earliest, quickest or fewest changes.",
+     "parameters":{"type":"object","properties":{"origin":{"type":"string"},"destination":{"type":"string"},"departure_at":{"type":"string","description":"Optional ISO-8601 local departure date/time, for example 2026-12-17T07:00:00+05:30; explicit-time searches are scheduled-only"},"via_stop":{"type":"string","description":"Optional required BMTC stop/interchange the journey must pass through"},"max_transfers":{"type":"integer","description":"Maximum 0 to 3 changes; default 2"},"max_transfer_wait_minutes":{"type":"integer","description":"Preferred maximum transfer wait, default 30 minutes; at most 45 when no option fits"},"max_walk_m":{"type":"integer","enum":[300,600,900],"description":"Maximum straight-line walk between stop groups; default 600 metres"}},"required":["origin","destination"]}},
     {"type":"function", "name":"search_routes", "description":"Find BMTC routes by route number or short name, such as 335E or 600-F. Returns route IDs and ordered-pattern endpoints; use get_route_details for a full stop list.",
      "parameters":{"type":"object","properties":{"query":{"type":"string","description":"Route number or short name"}},"required":["query"]}},
     {"type":"function", "name":"get_routes_at_stop", "description":"List distinct BMTC route numbers serving a named stop or stop group. Use when asked which buses go through a stop.",
@@ -213,12 +215,12 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
      "parameters":{"type":"object","properties":{"route_id":{"type":"string"},"boarding_stop":{"type":"string"},"destination_stop":{"type":"string"}},"required":["route_id"]}},
     {"type":"function", "name":"get_live_arrivals", "description":"Check Reclaim City's Bengaluru BMTC stop-wide live departures for the named stop, plus GTFS scheduled departures. Use this when someone asks what buses are coming now or asks about a particular route. Each row has its source ETA in minutes when supplied, plate if available, and direction status. Only treat a bus as direction-matched when route_mapping.confidence is VERIFIED; that means exact static route ID/version plus the feed destination matching one ordered GTFS pattern terminal, not exact trip identity. Keep unmatched arrivals visible as feed-reported but do not use them to promise a destination or transfer.",
      "parameters":{"type":"object","properties":{"stop_name":{"type":"string"},"route_id":{"type":"string"}},"required":["stop_name"]}},
-    {"type":"function", "name":"get_live_vehicles", "description":"Fetch fresh Namma BMTC vehicle positions only when the live route's complete ordered stop sequence dynamically matches the local GTFS route and requested direction. Route-level only: the feed has no GTFS trip ID or verified current-stop sequence.",
+    {"type":"function", "name":"get_live_vehicles", "description":"Fetch fresh Reclaim City BMTC vehicle positions for a route and requested journey direction. Only use exact compatible route/trip IDs or a unique, fresh match to a complete ordered GTFS pattern; otherwise leave the route or direction unverified. The feed may not identify the exact GTFS trip.",
      "parameters":{"type":"object","properties":{"route_id":{"type":"string"},"boarding_stop":{"type":"string"},"destination_stop":{"type":"string"}},"required":["route_id","boarding_stop","destination_stop"]}},
     {"type":"function", "name":"get_stop_schedule", "description":"Get the GTFS scheduled first and last bus at a stop for a service date, plus upcoming departures. Use for scheduled first/last bus questions. Optionally filter by an exact route ID already returned by another transit tool. These values are scheduled, not live. Fare and bus class are not available from this data.",
      "parameters":{"type":"object","properties":{"stop_name":{"type":"string"},"route_id":{"type":"string"},"service_date":{"type":"string","description":"Optional ISO date YYYY-MM-DD; defaults to Bengaluru today"}},"required":["stop_name"]}},
-    {"type":"function", "name":"compare_journeys", "description":"Compare actual GTFS journey candidates. Supports scheduled-duration, upcoming scheduled departure, fewest-transfer and balanced comparisons. Fare and AC preferences are explicitly unsupported by current data.",
-     "parameters":{"type":"object","properties":{"origin":{"type":"string"},"destination":{"type":"string"},"preference":{"type":"string","enum":[p.value for p in Preference]},"max_transfers":{"type":"integer","description":"Maximum 0 to 3 changes; default 2"},"max_transfer_wait_minutes":{"type":"integer","description":"Preferred maximum transfer wait, default 30 minutes; at most 45 when no option fits"},"max_walk_m":{"type":"integer","enum":[300,600,900],"description":"Maximum straight-line walk between stop groups; default 600 metres"}},"required":["origin","destination","preference"]}},
+    {"type":"function", "name":"compare_journeys", "description":"Compare actual GTFS journey candidates. Supports scheduled-duration, upcoming scheduled departure, fewest-transfer and balanced comparisons. An explicit departure_at uses scheduled data only. Fare and AC preferences are explicitly unsupported by current data.",
+     "parameters":{"type":"object","properties":{"origin":{"type":"string"},"destination":{"type":"string"},"departure_at":{"type":"string","description":"Optional ISO-8601 departure date/time in Asia/Kolkata; explicit-time searches are scheduled-only"},"preference":{"type":"string","enum":[p.value for p in Preference]},"max_transfers":{"type":"integer","description":"Maximum 0 to 3 changes; default 2"},"max_transfer_wait_minutes":{"type":"integer","description":"Preferred maximum transfer wait, default 30 minutes; at most 45 when no option fits"},"max_walk_m":{"type":"integer","enum":[300,600,900],"description":"Maximum straight-line walk between stop groups; default 600 metres"}},"required":["origin","destination","preference"]}},
     {"type":"function", "name":"get_fleet_guide", "description":"Answer general questions about BMTC Companion's locally displayed fleet guide (Bengaluru Sarige, Astra, Vajra and Vayu Vajra). This is curated local guide content, not a live vehicle classification or authoritative route-specific fleet assignment. Say fares and AC status for an individual route are not verified.",
      "parameters":{"type":"object","properties":{"service":{"type":"string","description":"Optional service name such as Astra or Vayu Vajra"}}}},
 ]
@@ -359,11 +361,12 @@ class TransitToolRegistry:
 
     def _plan(self, origin: str, destination: str, max_transfers: int,
               max_transfer_wait_minutes: int = 30,max_walk_m: int = 600,
-              via_stop: str | None = None) -> dict[str, Any]:
+              via_stop: str | None = None,departure_at: str | None = None) -> dict[str, Any]:
         result = self.service.search(origin,destination,include_transfers=max_transfers > 0,
                                      max_transfers=max_transfers,
                                      max_transfer_wait_seconds=max_transfer_wait_minutes*60,
-                                     max_walk_m=max_walk_m,via_stop=via_stop)
+                                     max_walk_m=max_walk_m,via_stop=via_stop,
+                                     departure_at=departure_at)
         result["options"] = [o for o in result["options"] if o["transfers"] <= max_transfers]
         result["supported_max_transfers"] = 3
         result["scheduled_data_source"] = STATIC_SOURCE
@@ -372,12 +375,14 @@ class TransitToolRegistry:
     def plan_journey(self, args: PlanJourneyInput) -> dict[str, Any]:
         try:
             result = self._plan(args.origin,args.destination,args.max_transfers,args.max_transfer_wait_minutes,
-                                args.max_walk_m,args.via_stop)
+                                args.max_walk_m,args.via_stop,args.departure_at)
         except AmbiguousStop as exc:
             return self._ambiguity("plan_journey",exc)
         except NoSuchStop as exc:
             return self._envelope("plan_journey","not_found","scheduled_gtfs",STATIC_SOURCE,
                 {"error":f"No BMTC stop matched {exc.args[0]}."})
+        except ValueError as exc:
+            return self._envelope("plan_journey","invalid","scheduled_gtfs",STATIC_SOURCE,{"error":str(exc)})
         return self._envelope("plan_journey","ok",result["data_type"],STATIC_SOURCE,
             {"journey_search":result},
             ["Fare and bus type are not present in the imported route data.",
@@ -566,7 +571,7 @@ class TransitToolRegistry:
             for vehicle in live.get("vehicles",[]):
                 vehicles.append({**vehicle,"journey_direction":{"from":option.get("origin"),"to":option.get("destination")},
                                  "live_status":live.get("status")})
-        source="Namma BMTC 2.0 live feed"
+        source="Reclaim City Bengaluru BMTC feed"
         status="ok" if vehicles else "unavailable"
         return self._envelope("get_live_vehicles",status,"live_route_level",source,
             {"route_id":args.route_id,"boarding_stop":args.boarding_stop,"destination_stop":args.destination_stop,
@@ -691,28 +696,30 @@ class TransitToolRegistry:
         return found[:40]
 
     def compare_journeys(self,args:CompareJourneysInput)->dict[str,Any]:
-        if args.preference in {Preference.cheapest,Preference.ac}:
-            try:
-                result=self._plan(args.origin,args.destination,args.max_transfers,args.max_transfer_wait_minutes,args.max_walk_m)
-            except AmbiguousStop as exc:
-                return self._ambiguity("compare_journeys",exc)
-            except NoSuchStop as exc:
-                return self._envelope("compare_journeys","not_found","scheduled_gtfs",STATIC_SOURCE,{"error":str(exc)})
-            return self._envelope("compare_journeys","unsupported",result["data_type"],STATIC_SOURCE,
-                {"options":result["options"],"preference":args.preference.value,
-                 "reason":"Reliable fare and AC/non-AC classification fields are absent from the imported data."},
-                ["Do not claim cheapest or AC service; show options without that filter if the user wants to continue."])
         try:
-            result=self._plan(args.origin,args.destination,args.max_transfers,args.max_transfer_wait_minutes,args.max_walk_m)
+            result=self._plan(args.origin,args.destination,args.max_transfers,args.max_transfer_wait_minutes,args.max_walk_m,departure_at=args.departure_at)
         except AmbiguousStop as exc:
             return self._ambiguity("compare_journeys",exc)
         except NoSuchStop as exc:
             return self._envelope("compare_journeys","not_found","scheduled_gtfs",STATIC_SOURCE,{"error":str(exc)})
+        except ValueError as exc:
+            return self._envelope("compare_journeys","invalid","scheduled_gtfs",STATIC_SOURCE,{"error":str(exc)})
+        if args.preference in {Preference.cheapest,Preference.ac}:
+            return self._envelope("compare_journeys","unsupported",result["data_type"],STATIC_SOURCE,
+                {"options":result["options"],"preference":args.preference.value,
+                 "reason":"Reliable fare and AC/non-AC classification fields are absent from the imported data."},
+                ["Do not claim cheapest or AC service; show options without that filter if the user wants to continue."])
         options=result["options"]
         if args.preference==Preference.earliest:
-            upcoming=self._upcoming(args.origin,args.destination,[o["route_id"] for o in options])
+            upcoming=[] if args.departure_at else self._upcoming(args.origin,args.destination,[o["route_id"] for o in options])
             first_by_route={}
-            for departure in upcoming:first_by_route.setdefault(departure["route_id"],departure)
+            if args.departure_at:
+                for option in options:
+                    scheduled=option.get("scheduled",{})
+                    if scheduled.get("departure_at"):
+                        first_by_route.setdefault(option["route_id"],{"scheduled_departure":scheduled["departure_at"]})
+            else:
+                for departure in upcoming:first_by_route.setdefault(departure["route_id"],departure)
             def next_live(option):
                 live=option.get("live",{})
                 board=option.get("origin",{}).get("id")
@@ -722,7 +729,7 @@ class TransitToolRegistry:
             options.sort(key=lambda o:(0 if next_live(o) else 1,
                 next_live(o) or first_by_route.get(o["route_id"],{}).get("scheduled_departure") or o.get("scheduled",{}).get("departure_at") or "9999",o["transfers"]))
             data={"preference":args.preference.value,"options":options,"upcoming_scheduled_departures":upcoming,
-                  "live_arrival_predictions_checked":True,"comparison":"fresh verified live boarding predictions first; otherwise earliest upcoming scheduled departure using Asia/Kolkata and GTFS service_calendar"}
+                  "live_arrival_predictions_checked":not bool(args.departure_at),"comparison":"scheduled departures at the requested departure time" if args.departure_at else "fresh verified live boarding predictions first; otherwise earliest upcoming scheduled departure using Asia/Kolkata and GTFS service_calendar"}
             caveats=["GTFS has no calendar_dates.txt; exceptional holiday/service changes are not represented.",
                      "Upcoming departures are scheduled, not live predictions."]
         elif args.preference==Preference.fewest_transfers or args.preference==Preference.direct:

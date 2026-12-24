@@ -6,6 +6,7 @@ import math
 import os
 from datetime import date, datetime, time, timedelta
 from difflib import SequenceMatcher
+from functools import lru_cache
 import re
 from zoneinfo import ZoneInfo
 
@@ -69,25 +70,11 @@ class NoSuchStop(LookupError):
 
 
 class Planner:
-    def __init__(self, database: str, *, now_fn=None, two_transfer_endpoint_candidate_cap: int | None = None,
-                 two_transfer_join_candidate_cap: int | None = None,
+    def __init__(self, database: str, *, now_fn=None,
                  one_transfer_endpoint_candidate_cap: int | None = None):
         self.database = database
+        self._cached_stop_group = lru_cache(maxsize=512)(self._resolve_stop_group_uncached)
         self.now_fn = now_fn or (lambda: datetime.now(IST))
-        if two_transfer_endpoint_candidate_cap is None:
-            try:
-                two_transfer_endpoint_candidate_cap=int(os.getenv("BMTC_TWO_TRANSFER_ENDPOINT_CAP", "128"))
-            except ValueError:
-                two_transfer_endpoint_candidate_cap=128
-        # Permit operator tuning while retaining an upper bound against runaway
-        # endpoint materialization on unusually broad stop aliases.
-        self.two_transfer_endpoint_candidate_cap=max(1,min(5000,int(two_transfer_endpoint_candidate_cap)))
-        if two_transfer_join_candidate_cap is None:
-            try:
-                two_transfer_join_candidate_cap=int(os.getenv("BMTC_TWO_TRANSFER_COMBINATION_CAP", "2000"))
-            except ValueError:
-                two_transfer_join_candidate_cap=2000
-        self.two_transfer_join_candidate_cap=max(1,min(100000,int(two_transfer_join_candidate_cap)))
         if one_transfer_endpoint_candidate_cap is None:
             try:
                 one_transfer_endpoint_candidate_cap=int(os.getenv("BMTC_ONE_TRANSFER_ENDPOINT_CAP", "1800"))
@@ -295,6 +282,20 @@ class Planner:
         return self._resolve_stop_group(query)[0]
 
     def _resolve_stop_group(self, query: str) -> list[Stop]:
+        # Include the database and WAL revisions so imported changes invalidate lookups.
+        try:
+            stat = os.stat(self.database)
+            try:
+                wal = os.stat(str(self.database) + "-wal")
+                wal_revision = (wal.st_ino, wal.st_size, wal.st_mtime_ns)
+            except FileNotFoundError:
+                wal_revision = None
+            revision = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, wal_revision)
+        except OSError:
+            return self._resolve_stop_group_uncached(query)
+        return list(self._cached_stop_group(query, revision))
+
+    def _resolve_stop_group_uncached(self, query: str, revision=None) -> list[Stop]:
         with self._db() as db:
             rows = db.execute("SELECT stop_id,name,lat,lon FROM stops").fetchall()
         q = self._norm(query)
@@ -664,200 +665,6 @@ class Planner:
                 _candidate_limit=100000,search_stats=search_stats)
         return out
 
-    def two_transfer_journeys(self, origin: str, destination: str, limit: int = 10, *,
-                              now: datetime | None = None, lookahead_days: int = 7,
-                              max_transfer_wait_seconds: int = 3 * 3600,
-                              search_stats: dict | None = None) -> list[Journey]:
-        """Find feasible two-change paths through exact stop IDs.
-
-        Indexed endpoint joins build service segments. Endpoint selection and
-        feasible join rows have separately configurable, observable caps for
-        large feeds; all returned candidates are still checked in Python for
-        active service dates, exact sequence order and transfer waits.
-        """
-        if limit <= 0:
-            return []
-        origins, destinations = self._resolve_stop_group(origin), self._resolve_stop_group(destination)
-        a_ids, b_ids = [s.id for s in origins], [s.id for s in destinations]
-        marks_a, marks_b = ",".join("?" for _ in a_ids), ",".join("?" for _ in b_ids)
-        now_ist = to_ist(now if now is not None else self.now_fn())
-        dates = service_dates_for_window(now_ist, lookahead_days)
-        leg_dates=dates+[dates[-1]+timedelta(days=1)]
-        w1,p1=self._calendar_window_sql("c1",dates)
-        w2,p2=self._calendar_window_sql("c2",leg_dates)
-        w3,p3=self._calendar_window_sql("c3",leg_dates)
-        wf,pf=self._calendar_window_sql("ca",dates)
-        wl,pl=self._calendar_window_sql("cb",leg_dates)
-        with self._db() as db:
-            # Count active endpoint segments first. CTE capacities are set to
-            # these exact counts, so no transfer point can be dropped.
-            first_count=db.execute(f"""SELECT COUNT(*) FROM stop_times a
-                JOIN stop_times x ON x.trip_id=a.trip_id AND x.seq>a.seq
-                JOIN trips t ON t.trip_id=a.trip_id JOIN service_calendar c ON c.service_id=t.service_id
-                WHERE a.stop_id IN ({marks_a}) AND ({self._calendar_window_sql('c',dates)[0]})""",
-                (*a_ids,*self._calendar_window_sql('c',dates)[1])).fetchone()[0]
-            last_count=db.execute(f"""SELECT COUNT(*) FROM stop_times b
-                JOIN stop_times p ON p.trip_id=b.trip_id AND p.seq<b.seq
-                JOIN trips t ON t.trip_id=b.trip_id JOIN service_calendar c ON c.service_id=t.service_id
-                WHERE b.stop_id IN ({marks_b}) AND ({self._calendar_window_sql('c',leg_dates)[0]})""",
-                (*b_ids,*self._calendar_window_sql('c',leg_dates)[1])).fetchone()[0]
-            endpoint_cap=self.two_transfer_endpoint_candidate_cap
-            combination_cap=self.two_transfer_join_candidate_cap
-            if search_stats is not None:
-                search_stats.update({"first_endpoint_segments":first_count,"last_endpoint_segments":last_count,
-                    "endpoint_candidate_cap":endpoint_cap,
-                    "combination_candidate_cap":combination_cap,
-                    "truncated":first_count>endpoint_cap or last_count>endpoint_cap,
-                    "combinations_truncated":False,"combinations_returned":0})
-            if not first_count or not last_count:
-                return []
-            first_cap=min(first_count,endpoint_cap)
-            last_cap=min(last_count,endpoint_cap)
-            row_cap=combination_cap
-            query=f"""
-              WITH first_legs AS (
-                SELECT a.trip_id,a.seq aseq,x.seq xseq,x.stop_id mid1,
-                       COALESCE(NULLIF(a.departure,''),a.arrival) dep1,
-                       COALESCE(NULLIF(x.arrival,''),x.departure) arr1
-                FROM stop_times a JOIN stop_times x ON x.trip_id=a.trip_id AND x.seq>a.seq
-                JOIN trips ta ON ta.trip_id=a.trip_id JOIN service_calendar ca ON ca.service_id=ta.service_id
-                WHERE a.stop_id IN ({marks_a}) AND ({wf})
-                ORDER BY CASE WHEN dep1>='{now_ist.strftime('%H:%M:%S')}' THEN 0 ELSE 1 END,
-                         dep1,a.trip_id,a.seq,x.seq LIMIT {first_cap}
-              ), last_legs AS (
-                SELECT p.trip_id,p.seq pseq,b.seq bseq,p.stop_id mid2,
-                       COALESCE(NULLIF(p.departure,''),p.arrival) dep3,
-                       COALESCE(NULLIF(b.arrival,''),b.departure) arr3
-                FROM stop_times b JOIN stop_times p ON p.trip_id=b.trip_id AND p.seq<b.seq
-                JOIN trips tb ON tb.trip_id=b.trip_id JOIN service_calendar cb ON cb.service_id=tb.service_id
-                WHERE b.stop_id IN ({marks_b}) AND ({wl})
-                ORDER BY arr3,b.trip_id,p.seq,b.seq LIMIT {last_cap}
-              )
-              SELECT r1.route_id rid1,COALESCE(NULLIF(r1.short_name,''),r1.long_name) rn1,t1.trip_id tid1,
-                     f.aseq aseq,f.xseq xseq,f.mid1 mid1,f.dep1 dep1,f.arr1 arr1,
-                     c1.monday m1,c1.tuesday tu1,c1.wednesday w1,c1.thursday th1,c1.friday f1,c1.saturday sa1,c1.sunday su1,c1.start_date sd1,c1.end_date ed1,
-                     r2.route_id rid2,COALESCE(NULLIF(r2.short_name,''),r2.long_name) rn2,t2.trip_id tid2,
-                     y.seq yseq,z.seq zseq,z.stop_id mid2,
-                     COALESCE(NULLIF(y.departure,''),y.arrival) dep2,COALESCE(NULLIF(z.arrival,''),z.departure) arr2,
-                     c2.monday m2,c2.tuesday tu2,c2.wednesday w2,c2.thursday th2,c2.friday f2,c2.saturday sa2,c2.sunday su2,c2.start_date sd2,c2.end_date ed2,
-                     r3.route_id rid3,COALESCE(NULLIF(r3.short_name,''),r3.long_name) rn3,t3.trip_id tid3,
-                     l.pseq pseq,l.bseq bseq,l.dep3 dep3,l.arr3 arr3,
-                     c3.monday m3,c3.tuesday tu3,c3.wednesday w3,c3.thursday th3,c3.friday f3,c3.saturday sa3,c3.sunday su3,c3.start_date sd3,c3.end_date ed3
-              FROM first_legs f
-              JOIN trips t1 ON t1.trip_id=f.trip_id JOIN routes r1 ON r1.route_id=t1.route_id
-              JOIN service_calendar c1 ON c1.service_id=t1.service_id
-              JOIN stop_times y ON y.stop_id=f.mid1
-              JOIN stop_times z ON z.trip_id=y.trip_id AND z.seq>y.seq
-              JOIN trips t2 ON t2.trip_id=y.trip_id JOIN routes r2 ON r2.route_id=t2.route_id
-              JOIN service_calendar c2 ON c2.service_id=t2.service_id
-              JOIN last_legs l ON l.mid2=z.stop_id
-              JOIN trips t3 ON t3.trip_id=l.trip_id JOIN routes r3 ON r3.route_id=t3.route_id
-              JOIN service_calendar c3 ON c3.service_id=t3.service_id
-              WHERE r1.route_id<>r2.route_id AND r2.route_id<>r3.route_id AND r1.route_id<>r3.route_id
-                AND f.mid1<>z.stop_id AND ({w1}) AND ({w2}) AND ({w3})
-                -- Prune infeasible transfer pairs in SQL before materializing
-                -- the many possible three-trip combinations. Modulo one day
-                -- retains ordinary post-midnight GTFS schedules; Python below
-                -- still validates actual calendar dates and exact wait times.
-                AND (((CAST(substr(COALESCE(NULLIF(y.departure,''),y.arrival),1,
-                              instr(COALESCE(NULLIF(y.departure,''),y.arrival),':')-1) AS INTEGER)*3600
-                        +CAST(substr(COALESCE(NULLIF(y.departure,''),y.arrival),
-                              instr(COALESCE(NULLIF(y.departure,''),y.arrival),':')+1,2) AS INTEGER)*60
-                        +CAST(substr(COALESCE(NULLIF(y.departure,''),y.arrival),length(COALESCE(NULLIF(y.departure,''),y.arrival))-1,2) AS INTEGER))
-                     -(CAST(substr(f.arr1,1,instr(f.arr1,':')-1) AS INTEGER)*3600
-                        +CAST(substr(f.arr1,instr(f.arr1,':')+1,2) AS INTEGER)*60
-                        +CAST(substr(f.arr1,length(f.arr1)-1,2) AS INTEGER))) BETWEEN 0 AND ?
-                   OR (CAST(substr(COALESCE(NULLIF(y.departure,''),y.arrival),1,
-                              instr(COALESCE(NULLIF(y.departure,''),y.arrival),':')-1) AS INTEGER)*3600
-                        +CAST(substr(COALESCE(NULLIF(y.departure,''),y.arrival),
-                              instr(COALESCE(NULLIF(y.departure,''),y.arrival),':')+1,2) AS INTEGER)*60
-                        +CAST(substr(COALESCE(NULLIF(y.departure,''),y.arrival),length(COALESCE(NULLIF(y.departure,''),y.arrival))-1,2) AS INTEGER)+86400
-                     -(CAST(substr(f.arr1,1,instr(f.arr1,':')-1) AS INTEGER)*3600
-                        +CAST(substr(f.arr1,instr(f.arr1,':')+1,2) AS INTEGER)*60
-                        +CAST(substr(f.arr1,length(f.arr1)-1,2) AS INTEGER))) BETWEEN 0 AND ?)
-                AND (((CAST(substr(l.dep3,1,instr(l.dep3,':')-1) AS INTEGER)*3600
-                        +CAST(substr(l.dep3,instr(l.dep3,':')+1,2) AS INTEGER)*60
-                        +CAST(substr(l.dep3,length(l.dep3)-1,2) AS INTEGER))
-                     -(CAST(substr(COALESCE(NULLIF(z.arrival,''),z.departure),1,
-                              instr(COALESCE(NULLIF(z.arrival,''),z.departure),':')-1) AS INTEGER)*3600
-                        +CAST(substr(COALESCE(NULLIF(z.arrival,''),z.departure),
-                              instr(COALESCE(NULLIF(z.arrival,''),z.departure),':')+1,2) AS INTEGER)*60
-                        +CAST(substr(COALESCE(NULLIF(z.arrival,''),z.departure),length(COALESCE(NULLIF(z.arrival,''),z.departure))-1,2) AS INTEGER))) BETWEEN 0 AND ?
-                   OR (CAST(substr(l.dep3,1,instr(l.dep3,':')-1) AS INTEGER)*3600
-                        +CAST(substr(l.dep3,instr(l.dep3,':')+1,2) AS INTEGER)*60
-                        +CAST(substr(l.dep3,length(l.dep3)-1,2) AS INTEGER)+86400
-                     -(CAST(substr(COALESCE(NULLIF(z.arrival,''),z.departure),1,
-                              instr(COALESCE(NULLIF(z.arrival,''),z.departure),':')-1) AS INTEGER)*3600
-                        +CAST(substr(COALESCE(NULLIF(z.arrival,''),z.departure),
-                              instr(COALESCE(NULLIF(z.arrival,''),z.departure),':')+1,2) AS INTEGER)*60
-                        +CAST(substr(COALESCE(NULLIF(z.arrival,''),z.departure),length(COALESCE(NULLIF(z.arrival,''),z.departure))-1,2) AS INTEGER))) BETWEEN 0 AND ?)
-              ORDER BY f.dep1,t1.trip_id,t2.trip_id,t3.trip_id,f.aseq,y.seq,l.pseq LIMIT {row_cap}
-            """
-            params=(*a_ids,*pf,*b_ids,*pl,*p1,*p2,*p3,
-                max_transfer_wait_seconds,max_transfer_wait_seconds,
-                max_transfer_wait_seconds,max_transfer_wait_seconds)
-            rows=db.execute(query,params).fetchall()
-            if search_stats is not None:
-                search_stats["combinations_returned"]=len(rows)
-                search_stats["combinations_truncated"]=len(rows)>=row_cap
-            best={}
-            for row in rows:
-                dep_offsets=[parse_gtfs_time(row[f"dep{i}"]) for i in (1,2,3)]
-                arr_offsets=[parse_gtfs_time(row[f"arr{i}"]) for i in (1,2,3)]
-                if any(v is None for v in (*dep_offsets,*arr_offsets)):
-                    continue
-                for d1 in dates:
-                    if not _active_from_prefixed(row,"1",d1): continue
-                    dep1=datetime.combine(d1,time.min,IST)+dep_offsets[0]
-                    if dep1<now_ist: continue
-                    arr1=datetime.combine(d1,time.min,IST)+arr_offsets[0]
-                    while arr1<dep1: arr1+=timedelta(days=1)
-                    for d2 in (d1,d1+timedelta(days=1)):
-                        if not _active_from_prefixed(row,"2",d2): continue
-                        dep2=datetime.combine(d2,time.min,IST)+dep_offsets[1]
-                        while dep2<arr1: dep2+=timedelta(days=1)
-                        wait1=(dep2-arr1).total_seconds()
-                        if wait1>max_transfer_wait_seconds: continue
-                        duration2=arr_offsets[1]-dep_offsets[1]
-                        if duration2<timedelta(0): duration2+=timedelta(days=1)
-                        arr2=dep2+duration2
-                        for d3 in (d2,d2+timedelta(days=1)):
-                            if not _active_from_prefixed(row,"3",d3): continue
-                            dep3=datetime.combine(d3,time.min,IST)+dep_offsets[2]
-                            while dep3<arr2: dep3+=timedelta(days=1)
-                            wait2=(dep3-arr2).total_seconds()
-                            if wait2>max_transfer_wait_seconds: continue
-                            duration3=arr_offsets[2]-dep_offsets[2]
-                            if duration3<timedelta(0): duration3+=timedelta(days=1)
-                            arr3=dep3+duration3
-                            key=(row["rid1"],row["rid2"],row["rid3"])
-                            score=(dep1,arr3,wait1+wait2,key,row["tid1"],row["tid2"],row["tid3"],row["aseq"],row["yseq"],row["pseq"])
-                            if key not in best or score<best[key][0]:
-                                best[key]=(score,row,d1,dep1,arr1,dep2,arr2,dep3,arr3)
-            selected=sorted(best.values(),key=lambda item:item[0])[:limit]
-            output=[]
-            for _,row,d1,dep1,arr1,dep2,arr2,dep3,arr3 in selected:
-                sequences=[self._trip_sequence(db,row[f"tid{i}"],row[f"{'a' if i==1 else 'y' if i==2 else 'p'}seq"],row[f"{'x' if i==1 else 'z' if i==2 else 'b'}seq"]) for i in (1,2,3)]
-                flattened=tuple(sequences[0])+tuple(sequences[1][1:])+tuple(sequences[2][1:])
-                ids=[stop.id for stop in flattened]
-                if len(ids)!=len(set(ids)):
-                    continue
-                legs=(JourneyLeg(row["rid1"],row["rn1"] or row["rid1"],row["tid1"],sequences[0][0],sequences[0][-1],row["dep1"],row["arr1"],dep1.isoformat(),arr1.isoformat(),sequences[0]),
-                      JourneyLeg(row["rid2"],row["rn2"] or row["rid2"],row["tid2"],sequences[1][0],sequences[1][-1],row["dep2"],row["arr2"],dep2.isoformat(),arr2.isoformat(),sequences[1]),
-                      JourneyLeg(row["rid3"],row["rn3"] or row["rid3"],row["tid3"],sequences[2][0],sequences[2][-1],row["dep3"],row["arr3"],dep3.isoformat(),arr3.isoformat(),sequences[2]))
-                output.append(Journey("+".join(leg.route_id for leg in legs)," → ".join(leg.route_name for leg in legs),
-                    sequences[0][0],sequences[-1][-1],2,stop_sequence=flattened,
-                    departure_time=row["dep1"],arrival_time=row["arr3"],service_date=d1.isoformat(),
-                    departure_at=dep1.isoformat(),arrival_at=arr3.isoformat(),legs=legs))
-            return output
 
 
-def _active_from_prefixed(row: sqlite3.Row, suffix: str, service_date: date) -> bool:
-    day_col = WEEKDAY_COLUMNS[service_date.weekday()]
-    # Column aliases encode compact day flags. Keep this mapping explicit to
-    # avoid interpolating identifiers from input values.
-    alias = {"monday":"m", "tuesday":"tu", "wednesday":"w", "thursday":"th",
-             "friday":"f", "saturday":"sa", "sunday":"su"}[day_col]
-    stamp = service_date.strftime("%Y%m%d")
-    return bool(row[f"{alias}{suffix}"]) and row[f"sd{suffix}"] <= stamp <= row[f"ed{suffix}"]
 
