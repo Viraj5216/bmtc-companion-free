@@ -35,6 +35,13 @@ class SearchRoutesInput(StrictInput):
     query: str = Field(min_length=1, max_length=80)
 
 
+class ServiceRouteCheckInput(StrictInput):
+    service_query: str = Field(min_length=2, max_length=80)
+    origin: str = Field(min_length=2, max_length=120)
+    destination: str = Field(min_length=2, max_length=120)
+    departure_at: str | None = Field(default=None, min_length=10, max_length=64)
+
+
 class RoutesAtStopInput(StrictInput):
     stop_name: str = Field(min_length=2, max_length=120)
 
@@ -125,6 +132,13 @@ class StopSearchPayload(TypedPayload):
 class RoutesPayload(TypedPayload):
     query: str | None = None
     stop_name: str | None = None
+    origin: str | None = None
+    destination: str | None = None
+    service_query: str | None = None
+    departure_at: str | None = None
+    unmatched_terms: list[str] = Field(default_factory=list)
+    matching_routes: list[dict[str, Any]] = Field(default_factory=list)
+    label_matches: list[dict[str, Any]] = Field(default_factory=list)
     routes: list[dict[str, Any]] = Field(default_factory=list)
     error: str | None = None
 
@@ -196,7 +210,7 @@ OUTPUT_PAYLOAD_MODELS={"search_stops":StopSearchPayload,"plan_journey":JourneyPa
     "get_route_details":RouteDetailsPayload,"get_live_arrivals":LiveArrivalsPayload,
     "get_live_vehicles":LiveVehiclesPayload,"get_stop_schedule":StopSchedulePayload,
     "compare_journeys":ComparisonPayload,"get_fleet_guide":FleetGuidePayload,
-    "search_routes":RoutesPayload,"get_routes_at_stop":RoutesPayload,
+    "search_routes":RoutesPayload,"check_service_routes":RoutesPayload,"get_routes_at_stop":RoutesPayload,
     "get_bmtc_reference":BmtcReferencePayload}
 
 
@@ -209,6 +223,8 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
      "parameters":{"type":"object","properties":{"origin":{"type":"string"},"destination":{"type":"string"},"departure_at":{"type":"string","description":"Optional ISO-8601 local departure date/time, for example 2026-12-17T07:00:00+05:30; explicit-time searches are scheduled-only"},"via_stop":{"type":"string","description":"Optional required BMTC stop/interchange the journey must pass through"},"max_transfers":{"type":"integer","description":"Maximum 0 to 3 changes; default 2"},"max_transfer_wait_minutes":{"type":"integer","description":"Preferred maximum transfer wait, default 30 minutes; at most 45 when no option fits"},"max_walk_m":{"type":"integer","enum":[300,600,900],"description":"Maximum straight-line walk between stop groups; default 600 metres"}},"required":["origin","destination"]}},
     {"type":"function", "name":"search_routes", "description":"Find BMTC routes by route number or text in a route short name, such as 335E, 600-F or FLYOVER. Returns route IDs and ordered-pattern endpoints; use get_route_details for a full stop list.",
      "parameters":{"type":"object","properties":{"query":{"type":"string","description":"Route number or short name"}},"required":["query"]}},
+    {"type":"function", "name":"check_service_routes", "description":"Check whether a named service label (for example EXPRESS or FLYOVER) has a GTFS route whose ordered stop pattern goes from the user's origin to destination. Use for questions such as 'is there an express or flyover from A to B?'. Return a clear no when none match; if one matches, report its exact route label, ordered stop segment and scheduled departure when available. A label does not prove the physical road used. Do not ask again for stops already supplied.",
+     "parameters":{"type":"object","properties":{"service_query":{"type":"string","description":"Service words from the question, such as express flyover"},"origin":{"type":"string"},"destination":{"type":"string"},"departure_at":{"type":"string","description":"Optional ISO-8601 local departure time with Asia/Kolkata offset"}},"required":["service_query","origin","destination"]}},
     {"type":"function", "name":"get_routes_at_stop", "description":"List distinct BMTC route numbers serving a named stop or stop group. Use when asked which buses go through a stop.",
      "parameters":{"type":"object","properties":{"stop_name":{"type":"string","description":"BMTC stop name"}},"required":["stop_name"]}},
     {"type":"function", "name":"get_route_details", "description":"Inspect a route ID returned by search_routes or plan_journey: full ordered GTFS stop sequence, endpoints, direction_id and the relevant timetable segment when stops are provided. Do not infer road or flyover paths from stop order.",
@@ -229,6 +245,7 @@ INPUT_MODELS = {
     "get_bmtc_reference": BmtcReferenceInput,
     "search_stops": SearchStopsInput,
     "search_routes": SearchRoutesInput,
+    "check_service_routes": ServiceRouteCheckInput,
     "get_routes_at_stop": RoutesAtStopInput,
     "plan_journey": PlanJourneyInput,
     "get_route_details": RouteDetailsInput,
@@ -281,6 +298,20 @@ class TransitToolRegistry:
             return None, self._envelope(name,"ambiguous","static_gtfs",STATIC_SOURCE,
                 {"query":query,"candidates":candidates},["Do not choose among these candidates without user clarification."])
         except NoSuchStop:
+            compact_query=re.sub(r"[^a-z0-9]+","",query.casefold())
+            if len(compact_query)>=6:
+                with sqlite3.connect(self.database) as db:
+                    labels=[str(row[0]) for row in db.execute("SELECT DISTINCT name FROM stops").fetchall()]
+                canonical={re.sub(r"\s+-\s+platform\s+[^-]+$","",label,flags=re.I) for label in labels
+                           if re.sub(r"[^a-z0-9]+","",label.casefold()).endswith(compact_query)}
+                if len(canonical)==1:
+                    return self.service.planner._resolve_stop_group(next(iter(canonical))),None
+                if len(canonical)>1:
+                    candidates=sorted(canonical)
+                    rows=[{"id":str(stop.id),"name":stop.name,"latitude":stop.lat,"longitude":stop.lon}
+                          for label in candidates for stop in self.service.planner._resolve_stop_group(label)]
+                    return None,self._envelope(name,"ambiguous","static_gtfs",STATIC_SOURCE,
+                        {"query":query,"candidates":rows},["Do not choose among these candidates without user clarification."])
             return None, self._envelope(name,"not_found","static_gtfs",STATIC_SOURCE,{"query":query,"candidates":[]})
 
     def search_stops(self, args: SearchStopsInput) -> dict[str, Any]:
@@ -330,6 +361,140 @@ class TransitToolRegistry:
                 break
         return self._envelope("search_routes","ok" if matches else "not_found","static_gtfs",STATIC_SOURCE,
             {"query":args.query,"routes":matches})
+
+    def check_service_routes(self,args:ServiceRouteCheckInput)->dict[str,Any]:
+        """Verify service-labelled routes against ordered GTFS stops and schedules."""
+        origins,error=self._matches("check_service_routes",args.origin)
+        if error:
+            return error
+        destinations,error=self._matches("check_service_routes",args.destination)
+        if error:
+            return error
+        origin_ids={str(stop.id) for stop in origins or []}
+        destination_ids={str(stop.id) for stop in destinations or []}
+        if not origin_ids or not destination_ids:
+            return self._envelope("check_service_routes","not_found","scheduled_gtfs",STATIC_SOURCE,
+                {"service_query":args.service_query,"origin":args.origin,"destination":args.destination,
+                 "matching_routes":[],"label_matches":[]})
+
+        ignored={"and","or","bus","buses","route","routes","service","services","the","any"}
+        terms=list(dict.fromkeys(term for term in re.findall(r"[a-z0-9]+",args.service_query.casefold())
+                                 if len(term)>=3 and term not in ignored))
+        if not terms:
+            terms=[re.sub(r"[^a-z0-9]+","",args.service_query.casefold())]
+        with sqlite3.connect(self.database) as db:
+            db.row_factory=sqlite3.Row
+            route_rows=db.execute("SELECT route_id,short_name,long_name FROM routes WHERE short_name IS NOT NULL ORDER BY short_name,route_id").fetchall()
+            stop_ids=tuple(dict.fromkeys(origin_ids|destination_ids))
+            marks=",".join("?" for _ in stop_ids)
+            stop_names={str(row["stop_id"]):str(row["name"]) for row in db.execute(
+                f"SELECT stop_id,name FROM stops WHERE stop_id IN ({marks})",stop_ids).fetchall()}
+
+        label_matches=[]
+        matching_routes=[]
+        matched_terms=set()
+        for route in route_rows:
+            route_name=str(route["short_name"])
+            normalized=re.sub(r"[^a-z0-9]+","",route_name.casefold())
+            route_terms=[term for term in terms if term in normalized]
+            if not route_terms:
+                continue
+            matched_terms.update(route_terms)
+            patterns=self.service._route_patterns(str(route["route_id"]))
+            pattern_stop_ids=tuple(dict.fromkeys(stop_id for pattern in patterns for _seq,stop_id in pattern))
+            if pattern_stop_ids:
+                pattern_marks=",".join("?" for _ in pattern_stop_ids)
+                with sqlite3.connect(self.database) as db:
+                    stop_names.update({str(stop_id):str(name) for stop_id,name in db.execute(
+                        f"SELECT stop_id,name FROM stops WHERE stop_id IN ({pattern_marks})",pattern_stop_ids).fetchall()})
+            segments=[]
+            seen_segments=set()
+            for pattern in patterns:
+                for start,(start_seq,start_id) in enumerate(pattern):
+                    if start_id not in origin_ids:
+                        continue
+                    for end in range(start+1,len(pattern)):
+                        end_seq,end_id=pattern[end]
+                        if end_id not in destination_ids:
+                            continue
+                        segment=tuple(stop_id for _seq,stop_id in pattern[start:end+1])
+                        if segment in seen_segments:
+                            continue
+                        seen_segments.add(segment)
+                        segments.append({"boarding_sequence":start_seq,"alighting_sequence":end_seq,
+                            "ordered_stops":[stop_names.get(stop_id,stop_id) for stop_id in segment]})
+            label_entry={"route_id":str(route["route_id"]),"route_number":route_name,
+                "route_name":route["long_name"],"serves_origin_to_destination":bool(segments)}
+            label_matches.append(label_entry)
+            if not segments:
+                continue
+
+            departures=[]
+            requested=None
+            try:
+                if args.departure_at:
+                    requested=datetime.fromisoformat(args.departure_at)
+                    if requested.tzinfo is None:
+                        requested=requested.replace(tzinfo=IST)
+                    requested=to_ist(requested)
+            except ValueError:
+                return self._envelope("check_service_routes","invalid","scheduled_gtfs",STATIC_SOURCE,
+                    {"service_query":args.service_query,"origin":args.origin,"destination":args.destination,
+                     "matching_routes":[],"label_matches":[],"error":"departure_at must be an ISO-8601 date and time"})
+            target=to_ist(requested or self.now_fn())
+            service_dates=[target.date()] if requested else [target.date()+timedelta(days=offset) for offset in range(8)]
+            query_marks_origin=",".join("?" for _ in origin_ids)
+            query_marks_destination=",".join("?" for _ in destination_ids)
+            with sqlite3.connect(self.database) as db:
+                db.row_factory=sqlite3.Row
+                rows=db.execute(f"""SELECT t.trip_id,t.service_id,o.stop_id AS boarding_stop_id,
+                        o.seq AS boarding_sequence,o.departure AS scheduled_departure,
+                        d.stop_id AS alighting_stop_id,d.seq AS alighting_sequence,d.arrival AS scheduled_arrival,
+                        c.monday,c.tuesday,c.wednesday,c.thursday,c.friday,c.saturday,c.sunday,c.start_date,c.end_date
+                    FROM trips t
+                    JOIN stop_times o ON o.trip_id=t.trip_id
+                    JOIN stop_times d ON d.trip_id=t.trip_id AND d.seq>o.seq
+                    JOIN service_calendar c ON c.service_id=t.service_id
+                    WHERE t.route_id=? AND o.stop_id IN ({query_marks_origin})
+                      AND d.stop_id IN ({query_marks_destination})""",
+                    (str(route["route_id"]),*origin_ids,*destination_ids)).fetchall()
+                seen_departures=set()
+                for row in rows:
+                    departure_offset=parse_gtfs_time(row["scheduled_departure"])
+                    arrival_offset=parse_gtfs_time(row["scheduled_arrival"])
+                    if departure_offset is None or arrival_offset is None:
+                        continue
+                    for service_date in service_dates:
+                        if not is_service_active_on(row,service_date):
+                            continue
+                        midnight=datetime.combine(service_date,time.min,IST)
+                        departure=midnight+departure_offset
+                        arrival=midnight+arrival_offset
+                        if arrival<departure:
+                            arrival+=timedelta(days=1)
+                        if departure<target:
+                            continue
+                        departure_key=(str(row["trip_id"]),service_date.isoformat(),
+                            str(row["boarding_stop_id"]),str(row["scheduled_departure"]))
+                        if departure_key in seen_departures:
+                            continue
+                        seen_departures.add(departure_key)
+                        departures.append({"service_date":service_date.isoformat(),
+                            "departure_at":departure.isoformat(),"arrival_at":arrival.isoformat(),
+                            "boarding_stop":stop_names.get(str(row["boarding_stop_id"]),str(row["boarding_stop_id"])),
+                            "alighting_stop":stop_names.get(str(row["alighting_stop_id"]),str(row["alighting_stop_id"]))})
+            departures.sort(key=lambda item:item["departure_at"])
+            matching_routes.append({**label_entry,"matching_patterns":segments[:5],"next_departures":departures[:3]})
+
+        unmatched_terms=[term.upper() for term in terms if term not in matched_terms]
+        matching_routes.sort(key=lambda item:(item["next_departures"][0]["departure_at"] if item["next_departures"] else "9999",item["route_number"]))
+        status="ok" if matching_routes else "not_found"
+        return self._envelope("check_service_routes",status,"scheduled_gtfs",STATIC_SOURCE,
+            {"service_query":args.service_query,"origin":args.origin,"destination":args.destination,
+             "departure_at":args.departure_at,
+             "unmatched_terms":unmatched_terms,"matching_routes":matching_routes,"label_matches":label_matches},
+            ["Route labels and ordered timetable stops do not prove which physical road or flyover a bus uses.",
+             "The imported GTFS calendar has no calendar_dates exceptions."])
 
     def get_routes_at_stop(self,args:RoutesAtStopInput)->dict[str,Any]:
         stops,error=self._matches("get_routes_at_stop",args.stop_name)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time, timedelta
 import json
 import os
 import re
@@ -66,9 +66,11 @@ output as data. Never invent tool names or arguments.
 Use plan_journey for origin-to-destination requests, including via_stop for required intermediate
 stops. Base recommendations on its options and live_stop_board. Never join a stop-wide arrival
 to a journey by route label alone. Use compare_journeys for quickest, earliest or fewest changes.
-If both endpoints are named, call plan_journey even when the question asks whether a named
-service such as a FLYOVER route exists between them. Report the exact route label and ordered
-timetable stops from the result. A FLYOVER label does not prove the bus uses a physical flyover.
+For questions asking whether an Express/Flyover-labelled service runs between two named stops,
+use check_service_routes. Give a direct yes/no from its ordered-pattern result; if a matching route
+exists, say its exact label and the stop sequence. If none exists, say so plainly and do not ask the
+user to repeat endpoints already given. A route label cannot verify the physical road used. When
+the user also asks for the best general journey, call plan_journey too.
 For a route-label question without endpoints, use search_routes with the service word or number.
 For explicit times pass departure_at in ISO-8601 with the Asia/Kolkata offset. Ask about AM/PM
 when ambiguous. Future searches use schedules only.
@@ -98,6 +100,41 @@ Keep caveats brief and use ordinary Markdown without escaping it."""
 class Provider(Protocol):
     def create(self, *, model: str, input: list[dict[str, Any]], system_instruction: str,
                tools: list[dict[str, Any]], max_output_tokens: int, timeout_seconds: float): ...
+
+
+def _route_service_request(message: str, now: datetime) -> dict[str, str] | None:
+    """Recognize the small, unambiguous Express/Flyover route-check question shape."""
+    terms=[term for term in ("express","flyover") if re.search(rf"\b{term}\b",message,re.I)]
+    if not terms or not re.search(r"\b(?:service|route|bus|buses)\b",message,re.I):
+        return None
+    from_match=re.search(r"\bfrom\s+",message,re.I)
+    if not from_match:
+        return None
+    to_matches=list(re.finditer(r"\bto\b",message[from_match.end():],re.I))
+    if not to_matches:
+        return None
+    final_to=from_match.end()+to_matches[-1].start()
+    origin=message[from_match.end():final_to]
+    destination=message[final_to+2:]
+    # Handle casual wording such as "from X at 8am I need to get to Y".
+    origin=re.sub(r"\s+(?:at|around|by)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?.*$","",origin,flags=re.I)
+    origin=re.sub(r"\s+\b(?:i need|i want|i have|can i|could i|want to|need to)\b.*$","",origin,flags=re.I)
+    destination=re.sub(r"\s+(?:at|around|by)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?.*$","",destination,flags=re.I)
+    origin=" ".join(origin.strip(" \t\n?!.;,:-").split())
+    destination=" ".join(destination.strip(" \t\n?!.;,:-").split())
+    if len(origin)<2 or len(destination)<2:
+        return None
+    result={"service_query":" ".join(terms),"origin":origin,"destination":destination}
+    clock=re.search(r"\b(?:at|around|by)?\s*(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b",message,re.I)
+    if clock:
+        hour=int(clock.group(1));minute=int(clock.group(2) or "0")
+        suffix=clock.group(3).casefold().replace(".","")
+        if 1<=hour<=12 and 0<=minute<=59:
+            hour=(hour%12)+(12 if suffix=="pm" else 0)
+            service_date=now.date()+(timedelta(days=1) if re.search(r"\btomorrow\b",message,re.I) else timedelta(0))
+            departure=datetime.combine(service_date,time(hour,minute),now.tzinfo or IST)
+            result["departure_at"]=departure.isoformat()
+    return result
 
 
 class GeminiProvider:
@@ -218,6 +255,55 @@ def _grounded_transit_summary(tool_results: list[dict[str, Any]]) -> str:
     for item in tool_results:
         result=item.get("result",{})
         data=result.get("data",{}) if isinstance(result,dict) else {}
+        if item.get("tool")=="check_service_routes" and isinstance(data,dict):
+            if result.get("status")=="ambiguous":
+                query=data.get("query") or "that stop"
+                names=[candidate.get("name") for candidate in data.get("candidates",[]) if candidate.get("name")]
+                return f"I found more than one BMTC stop matching {query}: {', '.join(names[:5])}. Which one do you mean?"
+            if result.get("status") not in {"ok","not_found"}:
+                return "I couldn't check the route timetable right now, so I can't confirm whether that service runs between those stops."
+            if result.get("status")=="not_found" and not data.get("service_query"):
+                query=data.get("query") or "that stop"
+                return f"I couldn't match {query} to a BMTC timetable stop. Could you check the stop name?"
+            origin=data.get("origin") or "the starting stop"
+            destination=data.get("destination") or "the destination"
+            terms=[str(term).upper() for term in data.get("unmatched_terms",[]) if term]
+            matches=data.get("matching_routes") or []
+            if not matches:
+                labels=[str(route.get("route_number")) for route in data.get("label_matches",[]) if route.get("route_number")]
+                if labels:
+                    answer=(f"I found {', '.join(labels[:3])} in the route labels, but their ordered GTFS stops do not show a ride from {origin} to {destination}.")
+                else:
+                    service=data.get("service_query") or "requested service"
+                    answer=f"I couldn't find a GTFS route label containing {service} whose ordered stops go from {origin} to {destination}."
+                if terms and labels:
+                    answer+=f" No route label containing {', '.join(terms)} was found."
+                return answer+" The timetable can verify route labels and stop order; it cannot confirm an unlabelled service class or the physical road used."
+            route=matches[0]
+            route_number=route.get("route_number") or "The matching route"
+            pattern=(route.get("matching_patterns") or [{}])[0]
+            stops=pattern.get("ordered_stops") or []
+            if len(stops)>=2:
+                origin,destination=str(stops[0]),str(stops[-1])
+            departure=(route.get("next_departures") or [None])[0]
+            if departure:
+                def local_clock(value: str) -> str:
+                    try:
+                        return datetime.fromisoformat(value).strftime("%I:%M %p").lstrip("0").lower()
+                    except (TypeError,ValueError):
+                        return value
+                timing=(f" It is scheduled to leave at {local_clock(departure.get('departure_at'))} and arrive at "
+                        f"{local_clock(departure.get('arrival_at'))}.")
+            else:
+                requested=data.get("departure_at")
+                timing=(f" The ordered route serves both stops, but no active scheduled departure was found after {requested}."
+                        if requested else " The ordered route serves both stops, but no active scheduled departure was found in the checked GTFS calendar window.")
+            answer=f"Yes — {route_number} is listed from {origin} to {destination}.{timing}"
+            if stops:
+                answer+=" Stop order: "+" → ".join(str(stop) for stop in stops)+"."
+            if terms:
+                answer+=f" No route label containing {', '.join(terms)} was found."
+            return answer+" The route label and stop order do not confirm the physical road used."
         if item.get("tool")=="get_live_arrivals" and isinstance(data,dict):
             arrivals=data.get("arrivals") or []
             lines=[]
@@ -345,6 +431,15 @@ class GeminiTransitAgent:
         return self._provider_error
 
     def chat(self, request: AgentChatRequest)->dict[str,Any]:
+        now_fn=getattr(self.tools,"now_fn",None)
+        current_time=to_ist(now_fn() if callable(now_fn) else datetime.now(IST))
+        route_service_request=_route_service_request(request.message,current_time)
+        if route_service_request:
+            result=self.tools.execute("check_service_routes",route_service_request)
+            answer=_grounded_transit_summary([{"tool":"check_service_routes","result":result}])
+            return {"mode":"deterministic_service_check","status":"ok","answer":answer,
+                "reason":None,"activities":[{"name":"Checking the timetable route and stop order","status":"done","tool":"check_service_routes"}],
+                "tool_results":[{"tool":"check_service_routes","result":result}],"model_requests":0}
         self.initialize_provider()
         if not self.provider:
             return {"mode":"deterministic","status":"unavailable","answer":
@@ -360,8 +455,7 @@ class GeminiTransitAgent:
         calls_made=0
         final_text=""
         model_requests=0
-        now_fn=getattr(self.tools,"now_fn",None)
-        bengaluru_now=to_ist(now_fn() if callable(now_fn) else datetime.now(IST)).isoformat()
+        bengaluru_now=current_time.isoformat()
         system_instruction=f"{SYSTEM_INSTRUCTION}\nCurrent Bengaluru date and time: {bengaluru_now}."
         try:
             for round_no in range(self.settings.max_tool_rounds):
@@ -392,6 +486,7 @@ class GeminiTransitAgent:
                             calls_made+=1
                             label={"search_stops":"Identifying stops","search_routes":"Finding BMTC routes",
                                    "get_routes_at_stop":"Checking routes at this stop","get_stop_schedule":"Checking stop schedules",
+                                   "check_service_routes":"Checking route labels and stop order",
                                    "plan_journey":"Inspecting scheduled routes","get_route_details":"Checking route direction and ordered stops",
                                    "get_live_arrivals":"Checking live arrivals","get_live_vehicles":"Checking live vehicles",
                                    "compare_journeys":"Comparing journey options","get_fleet_guide":"Checking the fleet guide",

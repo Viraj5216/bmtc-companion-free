@@ -92,8 +92,65 @@ def test_route_lookup_tools_return_gtfs_route_patterns():
 
 def test_agent_instructions_use_the_journey_tool_for_named_route_service_questions():
     from app.agent.runtime import SYSTEM_INSTRUCTION
-    assert "service such as a FLYOVER route exists between them" in SYSTEM_INSTRUCTION
-    assert "A FLYOVER label does not prove the bus uses a physical flyover" in SYSTEM_INSTRUCTION
+    assert "use check_service_routes" in SYSTEM_INSTRUCTION
+    assert "physical road used" in SYSTEM_INSTRUCTION
+
+
+def test_service_route_check_reports_ordered_route_and_clear_no_result(tmp_path):
+    from app.agent.runtime import _route_service_request
+    from app.transit.planner import Stop
+
+    db_path=tmp_path/"service-route.sqlite"
+    with sqlite3.connect(db_path) as db:
+        db.executescript("""
+            CREATE TABLE routes(route_id TEXT,short_name TEXT,long_name TEXT);
+            CREATE TABLE stops(stop_id TEXT,name TEXT,lat REAL,lon REAL);
+            CREATE TABLE trips(trip_id TEXT,route_id TEXT,service_id TEXT,direction_id INTEGER,shape_id TEXT);
+            CREATE TABLE stop_times(trip_id TEXT,stop_id TEXT,seq INTEGER,arrival TEXT,departure TEXT);
+            CREATE TABLE service_calendar(service_id TEXT,monday INTEGER,tuesday INTEGER,wednesday INTEGER,
+                thursday INTEGER,friday INTEGER,saturday INTEGER,sunday INTEGER,start_date TEXT,end_date TEXT);
+            INSERT INTO routes VALUES('r1','42 FLYOVER','Fixture route');
+            INSERT INTO stops VALUES('a','Alpha Gate',0,0),('b','Midway',0,1),('c','Central Terminal',0,2);
+            INSERT INTO trips VALUES('t1','r1','svc',1,NULL);
+            INSERT INTO stop_times VALUES('t1','a',1,'08:00:00','08:05:00');
+            INSERT INTO stop_times VALUES('t1','b',2,'08:20:00','08:20:00');
+            INSERT INTO stop_times VALUES('t1','c',3,'08:35:00','08:35:00');
+            INSERT INTO service_calendar VALUES('svc',1,1,1,1,1,1,1,'20261201','20271231');
+        """)
+
+    stops={name:Stop(stop_id,name,None,None) for stop_id,name in [('a','Alpha Gate'),('b','Midway'),('c','Central Terminal')]}
+    class Planner:
+        def _resolve_stop_group(self,query):
+            if query not in stops:
+                raise ValueError(query)
+            return [stops[query]]
+
+    class Service:
+        database=str(db_path)
+        planner=Planner()
+        def _route_patterns(self,route_id):
+            return [[(1,'a'),(2,'b'),(3,'c')]]
+
+    now=lambda:datetime(2026,12,25,7,0,tzinfo=ZoneInfo("Asia/Kolkata"))
+    tools=TransitToolRegistry(Service(),now_fn=now)
+    agent=GeminiTransitAgent(tools,settings=AgentSettings(api_key=None,model="test",timeout_seconds=3,
+        max_tool_rounds=1,max_response_tokens=128))
+    request="Is there an express or flyover service from Alpha Gate at 8am, I need to get to Central Terminal?"
+    args=_route_service_request(request,now())
+    assert args=={"service_query":"express flyover","origin":"Alpha Gate","destination":"Central Terminal",
+                  "departure_at":"2026-12-25T08:00:00+05:30"}
+    answer=agent.chat(AgentChatRequest(message=request))["answer"]
+    assert "42 FLYOVER" in answer
+    assert "8:05 am" in answer and "8:35 am" in answer
+    assert "Alpha Gate → Midway → Central Terminal" in answer
+    assert "No route label containing EXPRESS was found" in answer
+
+    no_service=tools.execute("check_service_routes",{"service_query":"express","origin":"Alpha Gate",
+        "destination":"Central Terminal","departure_at":"2026-12-25T08:00:00+05:30"})
+    assert no_service["status"]=="not_found"
+    no_answer=_grounded_transit_summary([{"tool":"check_service_routes","result":no_service}])
+    assert "couldn't find a GTFS route label containing express" in no_answer
+    assert "ordered stops go from Alpha Gate to Central Terminal" in no_answer
 
 
 class FakeProvider:
