@@ -2,6 +2,12 @@
 
 # BMTC Companion
 
+<p>
+  <img src="frontend/web/public/images/bmtc-fleet-lineup.webp" alt="AI-generated illustrative lineup of BMTC-style buses in Bengaluru" width="100%">
+</p>
+
+<p><em>Illustrative fleet artwork; not a verified BMTC fleet inventory.</em></p>
+
 ### Plan a BMTC ride across Bengaluru—with live stop information when the feed can verify it.
 
 **Schedules first. Live when available. Clear when uncertain.**
