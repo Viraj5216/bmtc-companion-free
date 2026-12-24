@@ -63,6 +63,40 @@ def test_variant_candidates_collapse_identical_trip_patterns_but_keep_direction_
         ("a","b","c"),("c","b","a"),("a","b","d")}
 
 
+def test_variant_index_streams_stop_times_without_fetching_entire_table(tmp_path, monkeypatch):
+    path=tmp_path/"variants.sqlite"
+    _variant_db(path)
+    real_connect=sqlite3.connect
+
+    class StreamingRows:
+        def __init__(self, cursor):
+            self.cursor=cursor
+        def __iter__(self):
+            return self
+        def __next__(self):
+            return next(self.cursor)
+        def fetchall(self):
+            raise AssertionError("GTFS stop times must be streamed")
+
+    class StreamingConnection:
+        def __init__(self, database):
+            self.connection=real_connect(database)
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return self.connection.__exit__(*args)
+        def execute(self, query, *args):
+            assert "ORDER BY r.route_id,t.direction_id,t.trip_id,st.seq" in query
+            return StreamingRows(self.connection.execute(query, *args))
+
+    monkeypatch.setattr("app.transit.live_variant_matcher.sqlite3.connect", StreamingConnection)
+    index=GTFSVariantIndex(str(path))
+    main_forward=next(item for item in index.candidates("600-F")
+                      if item.route_id=="r-main" and item.direction_id=="0")
+    assert main_forward.trip_ids==("t1","t2")
+    assert main_forward.scheduled_starts==(("t1","08:00:00"),("t2","08:00:00"))
+
+
 def test_exact_route_id_mapping_beats_same_name_sibling_routes(tmp_path):
     path=tmp_path/"variants.sqlite"
     _variant_db(path)
