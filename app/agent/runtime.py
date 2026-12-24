@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 import os
 import re
+import threading
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -296,9 +297,17 @@ class GeminiTransitAgent:
         self.settings=settings or AgentSettings.from_env()
         self.provider=provider
         self._provider_error: str | None=None
+        self._provider_lock=threading.Lock()
         if self.provider is None and not self.settings.api_key:
             self._provider_error="GEMINI_API_KEY is not configured"
-        if self.provider is None and self.settings.api_key:
+
+    def initialize_provider(self) -> None:
+        """Load the optional Gemini SDK on demand, after the timetable is ready."""
+        if self.provider is not None or self._provider_error or not self.settings.api_key:
+            return
+        with self._provider_lock:
+            if self.provider is not None or self._provider_error:
+                return
             try:
                 self.provider=GeminiProvider(self.settings)
             except ImportError as exc:
@@ -311,6 +320,18 @@ class GeminiTransitAgent:
         return self.provider is not None
 
     @property
+    def configured(self)->bool:
+        return bool(self.settings.api_key)
+
+    @property
+    def provider_state(self)->str:
+        if self.provider is not None:
+            return "ready"
+        if self._provider_error:
+            return "unavailable"
+        return "deferred" if self.settings.api_key else "not_configured"
+
+    @property
     def model(self)->str:
         return self.settings.model
 
@@ -320,6 +341,7 @@ class GeminiTransitAgent:
         return self._provider_error
 
     def chat(self, request: AgentChatRequest)->dict[str,Any]:
+        self.initialize_provider()
         if not self.provider:
             return {"mode":"deterministic","status":"unavailable","answer":
                 "Gemini is not configured. Use the journey planner or stop-arrivals shortcuts for deterministic BMTC results.",

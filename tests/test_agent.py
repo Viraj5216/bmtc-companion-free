@@ -276,11 +276,29 @@ def test_missing_api_key_returns_explicit_deterministic_mode():
     assert result["reason"]=="GEMINI_API_KEY is not configured"
 
 
+def test_gemini_sdk_initialization_is_deferred_until_first_chat(monkeypatch):
+    import app.agent.runtime as runtime
+    provider=FakeProvider([final("I found scheduled options.")])
+    initialized=[]
+    def create_provider(config):
+        initialized.append(config)
+        return provider
+    monkeypatch.setattr(runtime,"GeminiProvider",create_provider)
+    agent=GeminiTransitAgent(FakeRegistry(),settings=settings(api_key="private-test-key"))
+    assert initialized==[]
+    assert agent.configured and not agent.available and agent.provider_state=="deferred"
+    result=agent.chat(AgentChatRequest(message="How do I get from Alpha to Beta?"))
+    assert result["status"]=="ok"
+    assert len(initialized)==1 and agent.provider_state=="ready"
+
+
 def test_sdk_initialization_diagnostic_never_exposes_exception_text(monkeypatch):
     import app.agent.runtime as runtime
     def fail(_settings):raise ValueError("credential=must-not-appear")
     monkeypatch.setattr(runtime,"GeminiProvider",fail)
     agent=GeminiTransitAgent(FakeRegistry(),settings=settings(api_key="private-test-key"))
+    assert agent.provider_state=="deferred"
+    agent.chat(AgentChatRequest(message="How do I get from Alpha to Beta?"))
     assert not agent.available
     assert agent.diagnostic_reason=="Gemini SDK initialization failed (ValueError)"
     assert "private-test-key" not in agent.diagnostic_reason
@@ -292,6 +310,7 @@ def test_missing_google_sdk_has_a_specific_safe_diagnostic(monkeypatch):
     def fail(_settings):raise ImportError("missing google.genai; key=must-not-appear")
     monkeypatch.setattr(runtime,"GeminiProvider",fail)
     agent=GeminiTransitAgent(FakeRegistry(),settings=settings(api_key="private-test-key"))
+    agent.chat(AgentChatRequest(message="How do I get from Alpha to Beta?"))
     assert agent.diagnostic_reason=="Google GenAI SDK unavailable (ImportError)"
     assert "must-not-appear" not in agent.diagnostic_reason
 

@@ -113,13 +113,16 @@ class NearbyStopRequest(BaseModel):
 @app.get("/health")
 def health():
     return {"status": "ok", "database": DATABASE,
-            "gemini_agent_configured":transit_agent.available,"gemini_model":transit_agent.model}
+            "gemini_agent_configured":transit_agent.configured,"gemini_model":transit_agent.model}
 
 
 @app.get("/agent/status")
 def agent_status():
+    transit_agent.initialize_provider()
     return {"available":transit_agent.available,"model":transit_agent.model,
+            "configured":transit_agent.configured,
             "mode":"gemini_tool_agent" if transit_agent.available else "deterministic_only",
+            "provider_state":transit_agent.provider_state,
             "request_timeout_seconds":transit_agent.settings.max_request_seconds,
             "reason":transit_agent.diagnostic_reason}
 
