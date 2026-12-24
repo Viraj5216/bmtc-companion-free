@@ -1461,9 +1461,9 @@ def make_default_service() -> JourneyService:
     root = Path(__file__).resolve().parents[2]
     db = os.getenv("BMTC_DATABASE", str(root / "data/bmtc.sqlite"))
     map_path = os.getenv("BMTC_ID_MAP", str(root / "data/mappings/reclaim_city_ids.json"))
-    # Warm the route-pattern index once during application startup. Unit tests
-    # that construct JourneyService directly may inject or lazily create it.
-    variant_matcher=VehicleVariantMatcher(GTFSVariantIndex(db))
+    # The route-pattern index is large. JourneyService builds it on the first
+    # live lookup, after the web process has started and Render can retire the
+    # previous instance.
     try:
         live_timeout=max(1.0,min(10.0,float(os.getenv("BMTC_LIVE_HTTP_TIMEOUT_SECONDS","5"))))
     except ValueError:
@@ -1471,7 +1471,6 @@ def make_default_service() -> JourneyService:
     live_cache=LiveSnapshotCache()
     return JourneyService(db, IdRegistry(map_path),
         live_enabled=os.getenv("BMTC_LIVE_ENABLED", "true").casefold() == "true",
-        variant_matcher=variant_matcher,
         live_cache=live_cache,
         reclaim_city_cache=live_cache,
         reclaim_departures_client=ReclaimCityDeparturesClient(timeout_seconds=live_timeout))

@@ -8,6 +8,18 @@ from app.transit.live_variant_matcher import EtaUnitCalibrator, GTFSVariantIndex
 SYNTHETIC=Path(__file__).parent/"fixtures/live/synthetic_variant_tracks.json"
 
 
+def test_default_service_defers_large_variant_index_until_live_lookup(monkeypatch):
+    import app.transit.journey_service as journey_service
+    project=Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("BMTC_DATABASE",str(project/"data/bmtc.sqlite"))
+    monkeypatch.setenv("BMTC_ID_MAP",str(project/"data/mappings/reclaim_city_ids.json"))
+    def unexpected_index(_database):
+        raise AssertionError("variant index should be created on the first live lookup")
+    monkeypatch.setattr(journey_service,"GTFSVariantIndex",unexpected_index)
+    service=journey_service.make_default_service()
+    assert service.variant_matcher is None
+
+
 def _variant_db(path):
     with sqlite3.connect(path) as db:
         db.executescript("""
