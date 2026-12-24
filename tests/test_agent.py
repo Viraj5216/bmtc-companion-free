@@ -81,10 +81,19 @@ def test_route_lookup_tools_return_gtfs_route_patterns():
     found=tools.search_routes(SearchRoutesInput(query="600-F"))
     assert found["status"]=="ok" and found["data"]["routes"]
     assert all(route["route_number"].replace("-","").startswith("600F") for route in found["data"]["routes"])
+    flyovers=tools.search_routes(SearchRoutesInput(query="flyover"))
+    assert flyovers["status"]=="ok"
+    assert any("FLYOVER" in route["route_number"].upper() for route in flyovers["data"]["routes"])
     assert all("first_stop" in route["patterns"][0] and "last_stop" in route["patterns"][0]
                for route in found["data"]["routes"] if route["patterns"])
     at_stop=tools.get_routes_at_stop(RoutesAtStopInput(stop_name="Huskur Gate"))
     assert at_stop["status"]=="ok" and len(at_stop["data"]["routes"])<=25
+
+
+def test_agent_instructions_use_the_journey_tool_for_named_route_service_questions():
+    from app.agent.runtime import SYSTEM_INSTRUCTION
+    assert "service such as a FLYOVER route exists between them" in SYSTEM_INSTRUCTION
+    assert "A FLYOVER label does not prove the bus uses a physical flyover" in SYSTEM_INSTRUCTION
 
 
 class FakeProvider:
