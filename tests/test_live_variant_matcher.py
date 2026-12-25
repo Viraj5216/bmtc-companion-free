@@ -75,6 +75,25 @@ def test_variant_candidates_collapse_identical_trip_patterns_but_keep_direction_
         ("a","b","c"),("c","b","a"),("a","b","d")}
 
 
+def test_variant_index_loads_only_requested_routes(tmp_path,monkeypatch):
+    path=tmp_path/"lazy-variants.sqlite"
+    _variant_db(path)
+    loaded=[]
+    original=GTFSVariantIndex._load
+    def track_load(self,route_id):
+        loaded.append(route_id)
+        return original(self,route_id)
+    monkeypatch.setattr(GTFSVariantIndex,"_load",track_load)
+    index=GTFSVariantIndex(str(path))
+    assert loaded==[]
+    assert index.candidates("600-F")
+    assert set(loaded)=={"r-main","r-branch"}
+    index.candidates("600-F")
+    assert len(loaded)==2
+    assert index.stop_ids_for_name("Stop A")=={"a"}
+    assert index._route_variants.cache_info().maxsize==24
+
+
 def test_variant_index_streams_stop_times_without_fetching_entire_table(tmp_path, monkeypatch):
     path=tmp_path/"variants.sqlite"
     _variant_db(path)
@@ -98,7 +117,9 @@ def test_variant_index_streams_stop_times_without_fetching_entire_table(tmp_path
         def __exit__(self, *args):
             return self.connection.__exit__(*args)
         def execute(self, query, *args):
-            assert "ORDER BY r.route_id,t.direction_id,t.trip_id,st.seq" in query
+            if "JOIN stop_times" in query:
+                assert "ORDER BY r.route_id,t.direction_id,t.trip_id,st.seq" in query
+                assert "WHERE r.route_id=?" in query
             return StreamingRows(self.connection.execute(query, *args))
 
     monkeypatch.setattr("app.transit.live_variant_matcher.sqlite3.connect", StreamingConnection)

@@ -91,6 +91,11 @@ class RequestBudget:
                 with self._lock:
                     self._failures[source] = 0
             with self._lock:
+                if len(self._cache)>=256:
+                    now=time.monotonic()
+                    self._cache={k:v for k,v in self._cache.items() if v[0]>now}
+                    if len(self._cache)>=256:
+                        self._cache.pop(next(iter(self._cache)))
                 self._cache[cache_key] = (time.monotonic() + self.cache_seconds, result)
                 samples = self._stats.setdefault(source, deque(maxlen=100))
                 samples.append({"ok": status not in ("unavailable", "stale"),

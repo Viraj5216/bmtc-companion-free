@@ -85,7 +85,7 @@ class Planner:
         self._stop_groups_by_id: dict[str, list[str]] = {}
         self._stop_name_by_id: dict[str, str] = {}
         self._hub_score_by_group: dict[str, int] = {}
-        self._next_departure_cache: dict[tuple, datetime | None] = {}
+        self.next_route_departure=lru_cache(maxsize=512)(self._next_route_departure)
         # Migrate existing imported databases with the covering index needed
         # for stop-anchored transfer expansion. This is idempotent and never
         # rewrites GTFS records.
@@ -215,14 +215,11 @@ class Planner:
         """Number of distinct GTFS routes serving the normalized coordinate stop group."""
         return self._hub_score_by_group.get(self.stop_group_key(stop_id),0)
 
-    def next_route_departure(self, stop_id: str, route_id: str, after_at: str | datetime,
+    def _next_route_departure(self, stop_id: str, route_id: str, after_at: str | datetime,
                              *, service_date: date | None = None) -> datetime | None:
         """Next active scheduled departure for this exact route and boarding stop."""
         after=to_ist(datetime.fromisoformat(after_at) if isinstance(after_at,str) else after_at)
         dates=[service_date] if service_date is not None else service_dates_for_window(after,2)
-        cache_key=(stop_id,route_id,after.isoformat(),service_date.isoformat() if service_date else None)
-        if cache_key in self._next_departure_cache:
-            return self._next_departure_cache[cache_key]
         if not dates:
             return None
         earliest=None
@@ -243,7 +240,6 @@ class Planner:
                 candidate=datetime.combine(scheduled_date,time.min,IST)+offset
                 if candidate>after and (earliest is None or candidate<earliest):
                     earliest=candidate
-        self._next_departure_cache[cache_key]=earliest
         return earliest
 
     def walk_connections(self, stop_id: str, max_walk_m: int = 600) -> list[tuple[str,int,bool]]:

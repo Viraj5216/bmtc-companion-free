@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha1
 from collections import defaultdict, deque
 from itertools import groupby
+from functools import lru_cache
 from datetime import datetime, timezone
 import math
 import re
@@ -46,20 +47,23 @@ class RouteVariant:
 
 
 class GTFSVariantIndex:
-    """Read GTFS once and collapse trips with identical ordered patterns."""
+    """Load and cache ordered patterns for the routes being matched."""
 
     def __init__(self, database: str):
         self.database = database
-        self.variants: tuple[RouteVariant, ...] = self._load()
-        self._by_route_id: dict[str, list[RouteVariant]] = {}
-        self._by_label: dict[str, list[RouteVariant]] = {}
-        for variant in self.variants:
-            self._by_route_id.setdefault(variant.route_id, []).append(variant)
-            label = normalize_route_label(variant.short_name)
-            if label:
-                self._by_label.setdefault(label, []).append(variant)
+        self._by_label: dict[str, list[str]] = {}
+        with sqlite3.connect(database) as db:
+            self._route_ids={str(row[0]) for row in db.execute("SELECT route_id FROM routes")}
+            for route_id,short_name in db.execute("SELECT route_id,short_name FROM routes"):
+                label=normalize_route_label(short_name)
+                if label:
+                    self._by_label.setdefault(label,[]).append(str(route_id))
+            self._stop_ids_by_name: dict[str,set[str]] = defaultdict(set)
+            for stop_id,name in db.execute("SELECT stop_id,name FROM stops"):
+                self._stop_ids_by_name[_norm_stop(name)].add(str(stop_id))
+        self._route_variants=lru_cache(maxsize=24)(self._load)
 
-    def _load(self) -> tuple[RouteVariant, ...]:
+    def _load(self, route_id: str) -> tuple[RouteVariant, ...]:
         grouped: dict[tuple, dict] = {}
         with sqlite3.connect(self.database) as db:
             rows = db.execute("""SELECT r.route_id,r.short_name,r.long_name,t.direction_id,t.trip_id,
@@ -67,7 +71,8 @@ class GTFSVariantIndex:
                 FROM routes r JOIN trips t ON t.route_id=r.route_id
                 JOIN stop_times st ON st.trip_id=t.trip_id
                 JOIN stops s ON s.stop_id=st.stop_id
-                ORDER BY r.route_id,t.direction_id,t.trip_id,st.seq""")
+                WHERE r.route_id=?
+                ORDER BY r.route_id,t.direction_id,t.trip_id,st.seq""",(route_id,))
             # Keep only one trip's stop sequence in memory at a time. The full
             # GTFS stop_times table has millions of rows on the deployed feed.
             for identity, trip_rows in groupby(rows, key=lambda row: row[:5]):
@@ -103,13 +108,21 @@ class GTFSVariantIndex:
         route label is never treated as a unique variant identity by itself.
         """
         mapped_id=(exact_live_route_map or {}).get(str(live_route_id)) if live_route_id else None
-        if mapped_id and mapped_id in self._by_route_id:
-            return tuple(self._by_route_id[mapped_id])
+        if mapped_id and str(mapped_id) in self._route_ids:
+            return self._route_variants(str(mapped_id))
         # Identical IDs are safe only if they are literally GTFS route IDs.
-        if live_route_id and str(live_route_id) in self._by_route_id:
-            return tuple(self._by_route_id[str(live_route_id)])
+        if live_route_id and str(live_route_id) in self._route_ids:
+            return self._route_variants(str(live_route_id))
         key=normalize_route_label(route_label)
-        return tuple(self._by_label.get(key,()))
+        return tuple(variant for route_id in self._by_label.get(key,())
+                     for variant in self._route_variants(route_id))
+
+    def stop_ids_for_name(self, name: str | None) -> set[str]:
+        return self._stop_ids_by_name.get(_norm_stop(name),set())
+
+    def variants_for_routes(self, route_ids) -> tuple[RouteVariant, ...]:
+        return tuple(variant for route_id in sorted(set(map(str,route_ids)))
+                     if route_id in self._route_ids for variant in self._route_variants(route_id))
 
     @staticmethod
     def exact_map_from_registry(registry) -> dict[str,str]:
@@ -147,6 +160,12 @@ def _gtfs_seconds(value: str | None) -> int | None:
         if hours<0 or not 0<=minutes<60 or not 0<=seconds<60: return None
         return hours*3600+minutes*60+seconds
     except (ValueError,TypeError): return None
+
+
+def _bounded_history(histories, key, limit=2048):
+    if key not in histories and len(histories)>=limit:
+        histories.pop(next(iter(histories)),None)
+    return histories[key]
 
 
 class VehicleVariantMatcher:
@@ -229,7 +248,7 @@ class VehicleVariantMatcher:
             lat=lon=None
         identity=vehicle or None
         if identity:
-            history=self.history[identity]
+            history=_bounded_history(self.history,identity)
             while history and now_ts-history[-1]["timestamp"]>self.history_seconds:
                 history.pop()
         else: history=()
@@ -239,8 +258,7 @@ class VehicleVariantMatcher:
         if mapped_next is None and next_id and any(stop.stop_id==str(next_id) for v in candidates for stop in v.stops):
             mapped_next=str(next_id)
         recognized_board=_norm_stop(record.get("to_name") or record.get("destination"))
-        all_stop_names={_norm_stop(stop.name) for variant in self.index.variants for stop in variant.stops}
-        board_is_gtfs_stop=recognized_board in all_stop_names if recognized_board else False
+        board_is_gtfs_stop=bool(self.index.stop_ids_for_name(recognized_board)) if recognized_board else False
         scheduled_start=record.get("scheduled_start_time") or record.get("start_time")
         start_seconds=_gtfs_seconds(str(scheduled_start)) if scheduled_start else None
         sequence_value=record.get("current_stop_sequence")
@@ -391,11 +409,10 @@ class VehicleVariantMatcher:
                 "serving_variant_count":0,"nonserving_variants":[],"variants":[],"claim_allowed":False,
                 "reason":"fresh_position_and_direction_evidence_required"}
         candidate_data={item["variant_id"]:item for item in match_result.get("remaining_candidates",[])}
-        target_ids={str(value) for value in target_stop_ids} if target_stop_ids is not None else {
-            stop.stop_id for variant in self.index.variants for stop in variant.stops if _norm_stop(stop.name)==target_key}
+        target_ids={str(value) for value in target_stop_ids} if target_stop_ids is not None else self.index.stop_ids_for_name(target_key)
         boarding_ids={str(value) for value in boarding_stop_ids} if boarding_stop_ids is not None else None
         rows=[]; passed_variants=[]
-        for variant in self.index.variants:
+        for variant in self.index.variants_for_routes(item["route_id"] for item in candidate_data.values()):
             evidence=candidate_data.get(variant.variant_id)
             if evidence is None: continue
             possible_boardings=[i for i,stop in enumerate(variant.stops)
@@ -464,7 +481,7 @@ class EtaUnitCalibrator:
             return {"status":"unknown","unit":None,"sample_size":0,"reason":"eta_not_numeric_or_timestamp"}
         if not math.isfinite(numeric) or numeric<0:
             return {"status":"unknown","unit":None,"sample_size":0,"reason":"invalid_eta_value"}
-        history=self.history[str(vehicle_id)]
+        history=_bounded_history(self.history,str(vehicle_id))
         while history and now_ts-history[-1]["timestamp"]>self.history_seconds:
             history.pop()
         if not history or now_ts>history[-1]["timestamp"]:

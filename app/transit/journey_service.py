@@ -10,6 +10,7 @@ import re
 import sqlite3
 import threading
 import time
+from functools import lru_cache
 from collections import OrderedDict, defaultdict, deque
 from copy import deepcopy
 from pathlib import Path
@@ -149,8 +150,9 @@ class JourneyService(LiveJourneyMatching):
             self.live_sources["reclaim_city"] = ReclaimCitySource(reclaim_city_cache, registry, database)
         self.live_source_selector = LiveSourceSelector(self.live_sources, self.live_request_budget)
         self._vehicle_progress_history = defaultdict(lambda: deque(maxlen=3))
-        self._patterns: dict[str, list[list[tuple[int, str]]]] = {}
-        self._trip_schedule_cache: dict[str, list[list[tuple[str, str | None, str | None]]]] = {}
+        self._route_patterns=lru_cache(maxsize=24)(self._load_route_patterns)
+        self._trip_schedules=lru_cache(maxsize=12)(self._load_trip_schedules)
+        self._variant_lock=threading.Lock()
         self._reclaim_direction_cache: dict[tuple[str, str, tuple[str, ...]], list[dict[str, str]] | None] = {}
         self._reclaim_direction_reject_cache: dict[tuple[str, str, tuple[str, ...]], str] = {}
         self._route_short_names_cache: list[tuple[str, str]] | None = None
@@ -164,7 +166,9 @@ class JourneyService(LiveJourneyMatching):
 
     def _get_variant_matcher(self) -> VehicleVariantMatcher:
         if self.variant_matcher is None:
-            self.variant_matcher=VehicleVariantMatcher(GTFSVariantIndex(self.database))
+            with self._variant_lock:
+                if self.variant_matcher is None:
+                    self.variant_matcher=VehicleVariantMatcher(GTFSVariantIndex(self.database))
         return self.variant_matcher
 
     def _journey_group_order_is_simple(self, legs) -> bool:
@@ -190,19 +194,25 @@ class JourneyService(LiveJourneyMatching):
                 previous_end=groups[-1]
         return True
 
-    def _route_patterns(self, route_id: str) -> list[list[tuple[int, str]]]:
-        if route_id not in self._patterns:
-            with sqlite3.connect(self.database) as db:
-                rows = db.execute("""select st.trip_id,st.seq,st.stop_id from stop_times st
-                    join trips t on t.trip_id=st.trip_id where t.route_id=? order by st.trip_id,st.seq""",
-                    (route_id,)).fetchall()
+    def _load_route_patterns(self, route_id: str) -> list[list[tuple[int, str]]]:
+        with sqlite3.connect(self.database) as db:
+            rows = db.execute("""select st.trip_id,st.seq,st.stop_id from stop_times st
+                join trips t on t.trip_id=st.trip_id where t.route_id=? order by st.trip_id,st.seq""", (route_id,))
             grouped: dict[str, list[tuple[int, str]]] = {}
             for trip_id, seq, stop_id in rows:
                 grouped.setdefault(trip_id, []).append((int(seq), stop_id))
-            unique = {tuple(pairs) for pairs in grouped.values() if pairs}
-            patterns = [list(pairs) for pairs in unique]
-            self._patterns[route_id] = patterns
-        return self._patterns[route_id]
+        unique = {tuple(pairs) for pairs in grouped.values() if pairs}
+        return [list(pairs) for pairs in unique]
+
+    def _load_trip_schedules(self, route_id: str):
+        with sqlite3.connect(self.database) as db:
+            rows=db.execute("""SELECT t.trip_id,st.stop_id,st.arrival,st.departure
+                FROM trips t JOIN stop_times st ON st.trip_id=t.trip_id
+                WHERE t.route_id=? ORDER BY t.trip_id,st.seq""", (route_id,))
+            grouped: dict[str,list[tuple[str,str | None,str | None]]] = {}
+            for trip_id,stop_id,arrival,departure in rows:
+                grouped.setdefault(str(trip_id),[]).append((str(stop_id),arrival,departure))
+        return list(grouped.values())
 
     def _scheduled_running_estimate(self, route_id: str, stop_ids: list[str],
                                     next_index: int, target_index: int,
@@ -211,16 +221,7 @@ class JourneyService(LiveJourneyMatching):
         if target_index < next_index or not stop_ids:
             return None
         samples=[]
-        if route_id not in self._trip_schedule_cache:
-            with sqlite3.connect(self.database) as db:
-                raw_rows=db.execute("""SELECT t.trip_id,st.stop_id,st.arrival,st.departure
-                    FROM trips t JOIN stop_times st ON st.trip_id=t.trip_id
-                    WHERE t.route_id=? ORDER BY t.trip_id,st.seq""", (route_id,)).fetchall()
-            grouped: dict[str, list[tuple[str, str | None, str | None]]] = {}
-            for trip_id, stop_id, arrival, departure in raw_rows:
-                grouped.setdefault(str(trip_id), []).append((str(stop_id), arrival, departure))
-            self._trip_schedule_cache[route_id]=list(grouped.values())
-        for rows in self._trip_schedule_cache[route_id]:
+        for rows in self._trip_schedules(route_id):
             if [row[0] for row in rows] != stop_ids:
                 continue
             scheduled_start_index=max(0,next_index-1) if start_index is None else start_index
@@ -980,6 +981,11 @@ class JourneyService(LiveJourneyMatching):
             try:
                 result=self._arrivals_at_stops(stops)
                 with self._stop_arrivals_lock:
+                    if len(self._stop_arrivals_cache)>=128:
+                        now=time.monotonic()
+                        self._stop_arrivals_cache={k:v for k,v in self._stop_arrivals_cache.items() if v[0]>now}
+                        if len(self._stop_arrivals_cache)>=128:
+                            self._stop_arrivals_cache.pop(next(iter(self._stop_arrivals_cache)))
                     self._stop_arrivals_cache[key]=(time.monotonic()+15,result)
                 return result
             finally:
@@ -1282,7 +1288,10 @@ class JourneyService(LiveJourneyMatching):
                                 bus["estimated_not_live"]=True
                         identity=bus.get("vehicle_id") or bus.get("registration")
                         if identity:
-                            history=self._vehicle_progress_history[(str(identity),str(stop.id))]
+                            history_key=(str(identity),str(stop.id))
+                            if history_key not in self._vehicle_progress_history and len(self._vehicle_progress_history)>=2048:
+                                self._vehicle_progress_history.pop(next(iter(self._vehicle_progress_history)),None)
+                            history=self._vehicle_progress_history[history_key]
                             now_tick=time.monotonic()
                             if history and 0 < now_tick-history[-1][0] <= 120 and progress>history[-1][1] and progress<=target_index:
                                 bus["direction_status"]="approaching"
