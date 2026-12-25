@@ -28,7 +28,23 @@ BMTC Companion is a community-built trip planner for Bengaluru. Search a stop, c
 
 ## Screenshots
 
-Screenshots will be added here after the next desktop and mobile captures.
+### Live buses
+
+See upcoming arrivals, the reported direction and whether a route can reach the selected destination.
+
+![Live buses showing route directions, arrival estimates and journey types](docs/screenshots/live-buses.png)
+
+### Journey Planner
+
+Compare direct and transfer options, boarding estimates, destination arrival estimates and bus plates.
+
+![Journey Planner showing live route cards from Huskur Gate to Central Silk Board](docs/screenshots/journey-planner.png)
+
+### Ask BMTC AI
+
+Ask about journeys in everyday language, including future departures and flyover services.
+
+![Ask BMTC AI answering a journey question and a follow-up about flyover buses](docs/screenshots/ask-bmtc-ai.png)
 
 ## How to read the results
 
