@@ -8,6 +8,7 @@ import {
 import { ArrivalPanel } from './components/ArrivalPanel'
 import { ChatConversation } from './components/ChatConversation'
 import { journeyTypeLabel } from './lib/journeyLabels'
+import { retainConfirmedJourneyCards } from './lib/journeyRefresh'
 import { renderChatContent } from './components/ChatContent'
 import { JourneyCard } from './components/JourneyCard'
 import { StopAutocomplete } from './components/StopAutocomplete'
@@ -350,13 +351,24 @@ function App() {
     setDestination(origin)
   }
 
-  const refineJourneyWithLive = (query: { origin: string; destination: string; max_walk_m: number }, scheduled: JourneyResult, generation: number) => {
+  const runJourneyQuery = useCallback((query: { origin: string; destination: string; max_walk_m: number }, generation: number) => {
+    const current = () => generation === journeyGeneration.current
+    // The live search also returns scheduled options. Start it immediately
+    // and request the timetable separately only if the live search fails.
     void api<JourneyResult>('/journeys', jsonPost(query), 20_000).then(live => {
-      if (generation === journeyGeneration.current) setJourneys(live)
-    }).catch(() => {
-      if (generation === journeyGeneration.current) setJourneys({ ...scheduled, client_fallback: 'scheduled_after_live_timeout' })
+      if (current()) { setJourneys(live); setJourneyLoading(false) }
+    }).catch(async () => {
+      if (!current()) return
+      try {
+        const scheduled = await api<JourneyResult>('/journeys/scheduled', jsonPost(query), 10_000)
+        if (current()) setJourneys({ ...scheduled, client_fallback: 'scheduled_after_live_timeout' })
+      } catch (error) {
+        if (current()) setJourneyError(friendlyError(error, language))
+      } finally {
+        if (current()) setJourneyLoading(false)
+      }
     })
-  }
+  }, [language])
 
   const searchJourney = async (event: FormEvent) => {
     event.preventDefault()
@@ -369,35 +381,22 @@ function App() {
     setJourneyQuery(query)
     setJourneySearchKey(key=>key+1)
     setJourneyLoading(true)
-    try {
-      const scheduled=await api<JourneyResult>('/journeys/scheduled',jsonPost(query),10_000)
-      if (generation === journeyGeneration.current) {
-        setJourneys({ ...scheduled, client_fallback: 'checking_live' })
-        refineJourneyWithLive(query,scheduled,generation)
-      }
-    } catch (error) { setJourneyError(friendlyError(error, language)) }
-    finally { setJourneyLoading(false) }
+    runJourneyQuery(query,generation)
   }
 
+  const journeyDestination = journeys?.destination
   const continueFromStop = useCallback(async (stop: string) => {
-    if (!journeys?.destination) return
+    if (!journeyDestination) return
     setOrigin(stop)
     setJourneyLoading(true)
     setJourneyError('')
-    const query={origin:stop,destination:journeys.destination,max_walk_m:maxWalkM}
+    const query={origin:stop,destination:journeyDestination,max_walk_m:maxWalkM}
     journeyGeneration.current+=1
     const generation=journeyGeneration.current
     setJourneyQuery(query)
     setJourneySearchKey(key=>key+1)
-    try {
-      const scheduled=await api<JourneyResult>('/journeys/scheduled',jsonPost(query),10_000)
-      if (generation===journeyGeneration.current) {
-        setJourneys({ ...scheduled, client_fallback: 'checking_live' })
-        refineJourneyWithLive(query,scheduled,generation)
-      }
-    } catch (error) { setJourneyError(friendlyError(error,language)) }
-    finally { setJourneyLoading(false) }
-  },[journeys?.destination,maxWalkM,language])
+    runJourneyQuery(query,generation)
+  },[journeyDestination,maxWalkM,runJourneyQuery])
 
   const refreshJourney = useCallback(async (signal?: AbortSignal) => {
     const query=journeyQuery
@@ -408,7 +407,7 @@ function App() {
       // its feasible continuation stay current with the stop board.
       const refreshed=await api<JourneyResult>('/journeys',{...jsonPost(query),signal},20_000)
       if (generation===journeyGeneration.current) {
-        setJourneys(refreshed)
+        setJourneys(previous => retainConfirmedJourneyCards(previous, refreshed))
         setJourneyError('')
       }
       return true

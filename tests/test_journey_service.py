@@ -585,7 +585,9 @@ def test_journey_deadline_keeps_prefetched_live_board_and_marks_partial(tmp_path
     monkeypatch.setattr(service,"_live_first_bus_continuations",slow_live_matching)
     monkeypatch.setenv("BMTC_JOURNEY_DEADLINE_SECONDS","1")
     result=service.search("Alpha","Beta",max_transfers=0)
-    assert result["live_stop_board"]==board
+    assert result["live_stop_board"]["status"]==board["status"]
+    assert result["live_stop_board"]["arrivals"][0]["route_name"]=="10"
+    assert "journey_check" not in board["arrivals"][0]
     assert result["candidate_limits"]["time_budget_exceeded"] is True
     assert result["candidate_limits"]["limit_hit"]=="overall_deadline"
 

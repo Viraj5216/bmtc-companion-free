@@ -111,6 +111,7 @@ export function JourneyCard({ option, index = 0, nowMs }: { option: JourneyOptio
       </div>
 
       {option.live_first_leg?.registration && <p className="journey-plate">Plate · <strong>{option.live_first_leg.registration}</strong></p>}
+      {option.previous_live_match_at && <p className="result-caveat">Journey estimate last checked at {clock(option.previous_live_match_at)}. Updating the route match.</p>}
       <div className="time-grid">
         <div className="time-block">
           <span className="eyebrow">{liveFirstLeg ? hasBoardingEta ? 'LIVE ETA AT BOARDING STOP' : 'LIVE BUS NEAR START' : 'SCHEDULED DEPARTURE'}</span>

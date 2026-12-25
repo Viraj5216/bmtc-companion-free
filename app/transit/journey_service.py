@@ -122,6 +122,15 @@ class LiveSnapshotCache:
             self._expires = time.monotonic() + self.ttl_seconds
             return self._snapshot
 
+    def peek(self) -> dict[str, FeedResult] | None:
+        """Use an already fresh snapshot without waiting for network I/O."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return self._snapshot if time.monotonic() < self._expires else None
+        finally:
+            self._lock.release()
+
 
 class JourneyService(LiveJourneyMatching):
     def __init__(self, database: str, registry: IdRegistry, live_cache: LiveSnapshotCache | None = None,
@@ -568,25 +577,51 @@ class JourneyService(LiveJourneyMatching):
         origins=self.planner._resolve_stop_group(origin)
         destinations=self.planner._resolve_stop_group(destination)
         via_groups={self.planner.stop_group_key(stop.id) for stop in self.planner._resolve_stop_group(via_stop)} if via_stop else set()
-        # Live discovery is feed-first and independent of the scheduled search
-        # result set. The cache bounds the three public feed reads.
-        snapshot = self.live_cache.get() if self.live_cache and self.live_enabled and not scheduled_only and time.monotonic() < deadline else None
-        live_direct=self._discover_live_journeys(origins,destinations,snapshot,now_ist) if snapshot else []
+        # The stop board is the cheapest live source for a journey. Do not
+        # download the city-wide GPS and trip feeds on every cold search.
+        live_enabled=self.live_enabled and not scheduled_only
+        snapshot=None
+        if self.live_cache and live_enabled:
+            snapshot=(self.live_cache.peek() if self.reclaim_departures_client
+                      else self.live_cache.get())
+        live_direct=(self._discover_live_journeys(origins,destinations,snapshot,now_ist)
+                     if snapshot and not self.reclaim_departures_client else [])
+        live_stop_board={"arrivals":[]}
+        if (self.live_cache or self.reclaim_departures_client) and self.live_enabled and not scheduled_only:
+            try:
+                # Journey checks are destination-specific; never mutate the
+                # shared stop-board cache while decorating this response.
+                live_stop_board=deepcopy(self.arrivals_at(origin))
+            except Exception:
+                live_stop_board={"arrivals":[]}
+        nearby_live={"status":"not_requested","buses":[]}
+        if (self.reclaim_city_cache or self.reclaim_departures_client or self.live_cache) and self.live_enabled and not scheduled_only:
+            # Load the route ETA board first. If it already contains a fresh,
+            # exact route-to-GTFS mapping for this boarding stop, combine it
+            # with the nearby Reclaim GPS records for live-first options.
+            nearby_live=(self.nearby_live_buses_at_stop(origin, snapshot=snapshot)
+                         if self.reclaim_city_cache and snapshot and time.monotonic() < deadline
+                         else {"status":"not_requested","buses":[]})
+        live_continuations=[]
+        live_candidates_truncated=False
+        live_matching_status={"partial":False,"limit_hit":None}
+        live_matching_enabled=(self.reclaim_city_cache or self.reclaim_departures_client or self.live_cache) and self.live_enabled and not scheduled_only
+        if live_matching_enabled and time.monotonic() < deadline:
+            live_continuations=self._live_first_bus_continuations(origins,destination,nearby_live,now_ist,
+                route_eta_arrivals=live_stop_board.get("arrivals",[]),
+                max_transfers=max_transfers,max_transfer_wait_seconds=preferred_transfer_wait,max_walk_m=max_walk_m,
+                deadline=deadline,live_matching_status=live_matching_status)
+            if via_groups:
+                live_continuations=[item for item in live_continuations if any(
+                    self.planner.stop_group_key(str(stop.get("id"))) in via_groups
+                    for stop in item.get("stop_sequence",[]))]
+        elif live_matching_enabled:
+            live_matching_status.update({"partial":True,"limit_hit":"live_matching_deadline"})
         direct_limit = min(limit, 40)
         direct,transfers,round_stats,relaxed_wait_fallback,direct_candidates_truncated=self._scheduled_candidates(
             origin,destination,now=now_ist,requested_time=departure_at is not None,
             include_transfers=include_transfers,direct_limit=direct_limit,max_transfers=max_transfers,
             transfer_wait=preferred_transfer_wait,max_walk_m=max_walk_m)
-        # Finish the ordinary scheduled search with its original search budget
-        # before doing the bounded live-board lookup. The board is ready before
-        # per-vehicle live matching starts, so partial live results survive a
-        # slow matching phase without shortening scheduled transfer discovery.
-        live_stop_board={"arrivals":[]}
-        if (self.live_cache or self.reclaim_departures_client) and self.live_enabled and not scheduled_only:
-            try:
-                live_stop_board=self.arrivals_at(origin)
-            except Exception:
-                live_stop_board={"arrivals":[]}
         journeys = live_direct + direct + transfers
         if via_groups:
             journeys=[journey for journey in journeys if any(
@@ -676,29 +711,6 @@ class JourneyService(LiveJourneyMatching):
             if item not in diverse: diverse.append(item)
         returned_results=sorted(diverse[:min(5,return_limit)],key=rank)
         returned_results_truncated=len(results)>len(returned_results)
-        nearby_live={"status":"not_requested","buses":[]}
-        if (self.reclaim_city_cache or self.reclaim_departures_client or self.live_cache) and self.live_enabled and not scheduled_only:
-            # Load the route ETA board first. If it already contains a fresh,
-            # exact route-to-GTFS mapping for this boarding stop, combine it
-            # with the nearby Reclaim GPS records for live-first options.
-            nearby_live=(self.nearby_live_buses_at_stop(origin)
-                         if self.reclaim_city_cache and time.monotonic() < deadline
-                         else {"status":"not_requested","buses":[]})
-        live_continuations=[]
-        live_candidates_truncated=False
-        live_matching_status={"partial":False,"limit_hit":None}
-        live_matching_enabled=(self.reclaim_city_cache or self.reclaim_departures_client or self.live_cache) and self.live_enabled and not scheduled_only
-        if live_matching_enabled and time.monotonic() < deadline:
-            live_continuations=self._live_first_bus_continuations(origins,destination,nearby_live,now_ist,
-                route_eta_arrivals=live_stop_board.get("arrivals",[]),
-                max_transfers=max_transfers,max_transfer_wait_seconds=preferred_transfer_wait,max_walk_m=max_walk_m,
-                deadline=deadline,live_matching_status=live_matching_status)
-            if via_groups:
-                live_continuations=[item for item in live_continuations if any(
-                    self.planner.stop_group_key(str(stop.get("id"))) in via_groups
-                    for stop in item.get("stop_sequence",[]))]
-        elif live_matching_enabled:
-            live_matching_status.update({"partial":True,"limit_hit":"live_matching_deadline"})
         returned_results,live_candidates_truncated=rank_live_options(
             live_continuations,returned_results,self.planner.stop_group_key)
         live_options_by_vehicle={}
@@ -1221,7 +1233,7 @@ class JourneyService(LiveJourneyMatching):
                 "error": ("Live predictions were received but their trip IDs did not map to a matching GTFS trip; scheduled departures are shown instead." if unverified_count and not arrivals else feeds.error)}
 
     def nearby_live_buses_at_stop(self, stop_query: str, radius_m: int = 600,
-                                  include_passed: bool = False) -> dict[str, Any]:
+                                  include_passed: bool = False, *, snapshot=None) -> dict[str, Any]:
         """Show fresh feed vehicles around any resolved GTFS stop group."""
         stops=self.planner._resolve_stop_group(stop_query)
         located=[item for item in stops if item.lat is not None and item.lon is not None]
@@ -1235,10 +1247,14 @@ class JourneyService(LiveJourneyMatching):
             return {"status":"disabled","source":"reclaim_city","stop":_stop(stop),"buses":[],
                     "error":"Live tracking is disabled."}
         reclaim_source=self.live_sources.get("reclaim_city")
-        result=(reclaim_source.near_stop(latitude,longitude,radius_m)
+        def near_reclaim(radius):
+            if snapshot is not None:
+                return reclaim_source.near_stop(latitude,longitude,radius,snapshot=snapshot)
+            return reclaim_source.near_stop(latitude,longitude,radius)
+        result=(near_reclaim(radius_m)
                 if reclaim_source else self.live_source_selector.near_stop(latitude,longitude,radius_m))
         if result.get("status") in {"empty", "available"} and not result.get("buses") and radius_m < 1200:
-            wider=(reclaim_source.near_stop(latitude,longitude,1200)
+            wider=(near_reclaim(1200)
                    if reclaim_source else self.live_source_selector.near_stop(latitude,longitude,1200))
             if wider.get("status") in {"empty","available"}:
                 result=wider

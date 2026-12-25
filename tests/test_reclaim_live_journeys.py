@@ -409,6 +409,32 @@ def test_journey_search_uses_stop_eta_when_no_live_gps_bus_is_nearby(tmp_path):
     assert option["legs"][1]["classification"]=="scheduled"
 
 
+def test_journey_search_checks_stop_board_without_downloading_citywide_feeds(tmp_path, monkeypatch):
+    from app.transit.journey_service import LiveSnapshotCache
+
+    mapping=make_db(tmp_path/"bmtc.sqlite")
+    cache=LiveSnapshotCache(client=object())
+    def unexpected_download():
+        raise AssertionError("A cold journey search must not download the citywide feeds")
+    monkeypatch.setattr(cache,"get",unexpected_download)
+    class Client:
+        request_budget=None
+    service=JourneyService(str(tmp_path/"bmtc.sqlite"),IdRegistry(mapping),
+        live_cache=cache,reclaim_city_cache=cache,reclaim_departures_client=Client(),
+        now_fn=lambda:NOW)
+    route_mapping={"confidence":"VERIFIED","local_route_id":"r1","live_route_id":"live-r1",
+        "live_origin_stop_id":"a","stop_sequence":[{"local_stop_id":stop} for stop in ("a","b","c")]}
+    monkeypatch.setattr(service,"arrivals_at",lambda _stop:{"status":"available","arrivals":[{
+        "route_id":"r1","live_route_id":"live-r1","route_name":"10","stop_id":"a",
+        "registration":"KA01AA0001","eta_value":3,"eta_unit":"minutes","age_seconds":10,
+        "verification_level":"route_level","route_mapping":route_mapping}]})
+
+    result=service.search("Alpha","Gamma",max_transfers=0)
+
+    assert any(option.get("classification")=="route_level_live" for option in result["options"])
+    assert result["live_stop_board"]["arrivals"][0]["journey_check"]["status"]=="journey_found"
+
+
 def test_live_eta_can_expand_one_route_to_scheduled_two_leg_continuation(tmp_path):
     mapping=make_db(tmp_path/"bmtc.sqlite")
     with sqlite3.connect(tmp_path/"bmtc.sqlite") as db:
@@ -544,7 +570,9 @@ def test_journeys_returns_partial_live_board_within_shared_deadline(tmp_path,mon
     assert response.status_code==200
     result=response.json()
     assert elapsed<1.0
-    assert result["live_stop_board"]==board
+    assert result["live_stop_board"]["status"]==board["status"]
+    assert result["live_stop_board"]["arrivals"][0]["vehicle_id"]=="KA01AA0001"
+    assert "journey_check" not in board["arrivals"][0]
     assert result["live_matching_partial"] is True
     assert result["live_matching_limit_hit"]=="live_matching_deadline"
     assert any([leg["route_id"] for leg in option["legs"]]==["r1","r3"]

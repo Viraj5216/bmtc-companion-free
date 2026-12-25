@@ -45,6 +45,7 @@ export type LiveArrival = {
   journey_check?: { status?: string; message?: string; reject_reason?: string | null; direction_relation?: string; options?: Array<{ journey_type?: JourneyType; first_route_id?: string; first_route_name?: string; interchange?: string; alight_stop?: string; walking_distance_m?: number; walking_minutes?: number; routes?: string[]; route_names?: string[]; destination?: string; transfers?: number; connection_guaranteed?: boolean }> }
 }
 export type JourneyOption = {
+  previous_live_match_at?: string
   route_id?: string; route_name?: string; journey_type?: JourneyType; interchange?: string; alight_stop?: string; transfers: number; origin: Stop; destination: Stop
   walking_distance_m?: number; walking_minutes?: number
   final_walk?: { from_stop: Stop; to_stop: Stop; distance_m: number; walk_seconds: number; walk_minutes: number; straight_line_estimate: boolean; pedestrian_path_verified: boolean; label: string }
@@ -60,6 +61,7 @@ export type JourneyOption = {
   classification?: 'live' | 'route_level_live' | 'partially_live' | 'scheduled' | 'unavailable'; live?: { status?: string; classification?: string; source?: string; connection_guaranteed?: boolean; vehicles?: LiveVehicle[]; arrivals?: LiveArrival[]; route_mapping?: { confidence?: string; local_route_id?: string; live_route_id?: string } }
 }
 export type JourneyResult = {
+  live_matching_partial?: boolean
   classification?: string; options: JourneyOption[]; origin?: string; destination?: string; via_stop?: string | null; via_status?: string
   live_stop_board?: ArrivalResult
   client_fallback?: 'checking_live' | 'scheduled_after_live_timeout'

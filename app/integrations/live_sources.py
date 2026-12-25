@@ -194,9 +194,10 @@ class ReclaimCitySource:
         return {"status":"available" if vehicles else "empty","source":self.name,
             "retrieved_at":feed.retrieved_at.isoformat(),"vehicles":vehicles,"error":None}
 
-    def near_stop(self, latitude: float, longitude: float, radius_m: int) -> dict[str, Any]:
+    def near_stop(self, latitude: float, longitude: float, radius_m: int, *,
+                  snapshot=None) -> dict[str, Any]:
         from app.transit.planner import Planner
-        snapshot = self.snapshot_cache.get()
+        snapshot = snapshot if snapshot is not None else self.snapshot_cache.get()
         feed = snapshot.get("vehicles")
         status = snapshot.get("status")
         now = datetime.now(timezone.utc)
