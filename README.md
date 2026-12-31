@@ -14,7 +14,11 @@
 
 </div>
 
-BMTC Companion is a community-built trip planner for Bengaluru. Search a stop, compare direct and transfer journeys, check buses reported near a stop, or ask the BMTC assistant a question in everyday language.
+## About
+
+BMTC Companion is an independent Bengaluru bus planning app. It brings live stop arrivals, timetable based journey planning and a conversational assistant into one interface. Riders can compare direct and transfer options, check the reported bus direction and see when an arrival is an estimate.
+
+The web app uses React and TypeScript. A FastAPI backend searches the GTFS timetable in SQLite and combines it with Reclaim City live data. Gemini can explain the results through the same journey tools.
 
 > This is an independent project. It is not operated by or affiliated with BMTC.
 
@@ -156,3 +160,9 @@ npm run build
 ## Credits
 
 BMTC route and timetable data is compiled and published by Vonter; see [data/ATTRIBUTION.md](data/ATTRIBUTION.md) for the required notice. Live data is published by Reclaim City. Fleet and hero image credits are listed in [frontend/web/public/CREDITS.md](frontend/web/public/CREDITS.md).
+
+## License
+
+The original application code and project documentation are available under the [MIT License](LICENSE). You can use, modify and redistribute them with the license notice included.
+
+The MIT License does not cover third party datasets, photos or other assets. The GTFS database is published under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). See [data attribution](data/ATTRIBUTION.md) and [image credits](frontend/web/public/CREDITS.md) for source terms and images whose licenses remain unconfirmed.
