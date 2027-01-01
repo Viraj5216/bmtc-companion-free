@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from difflib import SequenceMatcher
 from functools import lru_cache
 import re
+from threading import RLock
 from zoneinfo import ZoneInfo
 
 from app.transit.models import Journey, JourneyLeg, Stop
@@ -82,6 +83,10 @@ class Planner:
                 one_transfer_endpoint_candidate_cap=1800
         self.one_transfer_endpoint_candidate_cap=max(1,min(100000,int(one_transfer_endpoint_candidate_cap)))
         self._walk_graph_by_stop: dict[str, list[tuple[str, int]]] | None = None
+        self._walk_index_lock = RLock()
+        self._walk_groups = []
+        self._walk_grid = {}
+        self._stop_group_by_id: dict[str, str] = {}
         self._stop_groups_by_id: dict[str, list[str]] = {}
         self._stop_name_by_id: dict[str, str] = {}
         self._hub_score_by_group: dict[str, int] = {}
@@ -96,8 +101,6 @@ class Planner:
                 db.execute("CREATE INDEX IF NOT EXISTS ix_stop_times_stop_departure ON stop_times(stop_id, COALESCE(NULLIF(departure,''),arrival))")
         finally:
             db.close()
-        self._warm_walk_graph()
-        self._warm_hub_scores()
 
     def _db(self):
         db = sqlite3.connect(self.database)
@@ -137,7 +140,11 @@ class Planner:
         return 2 * earth_radius * math.asin(min(1,math.sqrt(haversine)))
 
     def _warm_walk_graph(self) -> None:
-        """Build a compact, coordinate-backed index of possible stop-group walks."""
+        """Build the spatial index on demand, without materializing every walk edge."""
+        with self._walk_index_lock:
+            self._build_walk_index()
+
+    def _build_walk_index(self) -> None:
         if self._walk_graph_by_stop is not None:
             return
         with self._db() as db:
@@ -164,56 +171,67 @@ class Planner:
         for group_id,group in enumerate(groups):
             cell=(math.floor(group["lat"]/cell_size),math.floor(group["lon"]/cell_size))
             grid[cell].append(group_id)
-        edges: dict[str,list[tuple[str,int]]]={}
         stop_groups={}
         for group_id,group in enumerate(groups):
             for member in group["members"]:
                 stop_groups[member]=str(group_id)
-            lat_cell=math.floor(group["lat"]/cell_size); lon_cell=math.floor(group["lon"]/cell_size)
-            for lat_offset in range(-2,3):
-                for lon_offset in range(-2,3):
-                    for other_id in grid.get((lat_cell+lat_offset,lon_cell+lon_offset),()):
-                        if other_id==group_id or groups[other_id]["name"]==group["name"]:
-                            continue
-                        other=groups[other_id]
-                        distance=math.ceil(self._distance_m(group["lat"],group["lon"],other["lat"],other["lon"]))
-                        if distance>900:
-                            continue
-                        for source in group["members"]:
-                            for target in other["members"]:
-                                edges.setdefault(source,[]).append((target,distance))
-        for group in groups:
-            for source in group["members"]:
-                edges.setdefault(source,[]).extend((target,0) for target in group["members"] if target!=source)
-        self._walk_graph_by_stop=edges
         self._stop_group_by_id=stop_groups
         members: dict[str,list[str]]=defaultdict(list)
         for stop_id,group_id in stop_groups.items():
             members[group_id].append(stop_id)
         self._stop_groups_by_id=members
+        self._walk_groups=groups
+        self._walk_grid=grid
+        self._hub_score_by_group.clear()
+        self._walk_graph_by_stop={}
 
-    def _warm_hub_scores(self) -> None:
-        """Index distinct scheduled routes per stop group; no named hubs are hardcoded."""
-        if self._hub_score_by_group:
-            return
-        route_sets: dict[str,set[str]]=defaultdict(set)
-        with self._db() as db:
-            for stop_id,route_id in db.execute("""SELECT DISTINCT st.stop_id,t.route_id
-                FROM stop_times st JOIN trips t ON t.trip_id=st.trip_id"""):
-                group_id=self._stop_group_by_id.get(str(stop_id),str(stop_id))
-                route_sets[group_id].add(str(route_id))
-        self._hub_score_by_group={group_id:len(route_ids) for group_id,route_ids in route_sets.items()}
+    def _walk_links(self, stop_id: str) -> list[tuple[str,int]]:
+        with self._walk_index_lock:
+            group_id=self._stop_group_by_id.get(stop_id)
+            if group_id is None:
+                return []
+            cached=self._walk_graph_by_stop
+            if stop_id in cached:
+                return cached[stop_id]
+            group=self._walk_groups[int(group_id)]
+            links=[(target,0) for target in group["members"] if target!=stop_id]
+            lat_cell=math.floor(group["lat"]/0.005); lon_cell=math.floor(group["lon"]/0.005)
+            for lat_offset in range(-2,3):
+                for lon_offset in range(-2,3):
+                    for other_id in self._walk_grid.get((lat_cell+lat_offset,lon_cell+lon_offset),()):
+                        other=self._walk_groups[other_id]
+                        if other_id==int(group_id) or other["name"]==group["name"]:
+                            continue
+                        distance=math.ceil(self._distance_m(group["lat"],group["lon"],other["lat"],other["lon"]))
+                        if distance<=900:
+                            links.extend((target,distance) for target in other["members"])
+            if len(cached)>=512:
+                cached.pop(next(iter(cached)))
+            cached[stop_id]=links
+            return links
 
     def stop_group_key(self, stop_id: str) -> str:
         self._warm_walk_graph()
         return self._stop_group_by_id.get(stop_id,stop_id)
 
     def stop_name(self, stop_id: str) -> str | None:
+        self._warm_walk_graph()
         return self._stop_name_by_id.get(stop_id) or None
 
     def stop_group_hub_score(self, stop_id: str) -> int:
         """Number of distinct GTFS routes serving the normalized coordinate stop group."""
-        return self._hub_score_by_group.get(self.stop_group_key(stop_id),0)
+        group_id=self.stop_group_key(stop_id)
+        with self._walk_index_lock:
+            if group_id not in self._hub_score_by_group:
+                members=self._stop_groups_by_id.get(group_id,[stop_id])
+                placeholders=','.join('?' for _ in members)
+                with self._db() as db:
+                    score=db.execute(f"""SELECT COUNT(DISTINCT t.route_id) FROM stop_times st
+                        JOIN trips t ON t.trip_id=st.trip_id WHERE st.stop_id IN ({placeholders})""",members).fetchone()[0]
+                if len(self._hub_score_by_group)>=512:
+                    self._hub_score_by_group.pop(next(iter(self._hub_score_by_group)))
+                self._hub_score_by_group[group_id]=score
+            return self._hub_score_by_group[group_id]
 
     def _next_route_departure(self, stop_id: str, route_id: str, after_at: str | datetime,
                              *, service_date: date | None = None) -> datetime | None:
@@ -247,7 +265,7 @@ class Planner:
         if max_walk_m not in {300,600,900}:
             raise ValueError("max_walk_m must be 300, 600 or 900")
         self._warm_walk_graph()
-        links=[(target,distance,distance>0) for target,distance in self._walk_graph_by_stop.get(stop_id,[])
+        links=[(target,distance,distance>0) for target,distance in self._walk_links(stop_id)
             if distance<=max_walk_m]
         links.append((stop_id,0,False))
         return sorted(links,key=lambda item:(item[2],item[1],item[0]))
