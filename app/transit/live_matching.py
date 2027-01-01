@@ -6,6 +6,7 @@ from datetime import datetime, time as dt_time, timedelta, timezone
 import math
 import re
 import sqlite3
+from app.transit.database import connect_timetable
 import time
 from typing import Any
 
@@ -76,7 +77,7 @@ class LiveJourneyMatching:
             return None
         all_ids = tuple(dict.fromkeys(stop_id for pattern in candidates for stop_id in pattern))
         placeholders = ",".join("?" for _ in all_ids)
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             names = {str(stop_id): str(name) for stop_id, name in db.execute(
                 f"SELECT stop_id,name FROM stops WHERE stop_id IN ({placeholders})", all_ids).fetchall()}
         matching = []
@@ -125,7 +126,7 @@ class LiveJourneyMatching:
             return None
 
         if self._route_short_names_cache is None:
-            with sqlite3.connect(self.database) as db:
+            with connect_timetable(self.database) as db:
                 rows = db.execute("SELECT route_id,short_name FROM routes WHERE short_name IS NOT NULL").fetchall()
             self._route_short_names_cache = [(str(route_id), self._normalize_headsign(str(short_name)))
                                              for route_id, short_name in rows]
@@ -153,7 +154,7 @@ class LiveJourneyMatching:
             pattern_stop_ids = tuple(dict.fromkeys(stop_id for _route_id, pattern in patterns for stop_id in pattern))
             if not pattern_stop_ids:
                 continue
-            with sqlite3.connect(self.database) as db:
+            with connect_timetable(self.database) as db:
                 stop_names = {str(stop_id): str(name) for stop_id, name in db.execute(
                     "SELECT stop_id,name FROM stops WHERE stop_id IN (%s)" %
                     ",".join("?" for _ in pattern_stop_ids), pattern_stop_ids).fetchall()}
@@ -241,7 +242,7 @@ class LiveJourneyMatching:
                                       destination_id: str, stop_id: str | None = None,
                                       stop_sequence: int | None = None) -> bool:
         """Verify a mapped live trip against route, ordered stops and its feed sequence."""
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             trip=db.execute("SELECT route_id FROM trips WHERE trip_id=?",(trip_id,)).fetchone()
             if not trip or trip[0]!=route_id:
                 return False
@@ -259,7 +260,7 @@ class LiveJourneyMatching:
 
     def _mapped_trip_has_stop(self, trip_id: str, route_id: str, stop_id: str,
                               stop_sequence: int | None) -> bool:
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             row=db.execute("SELECT route_id FROM trips WHERE trip_id=?",(trip_id,)).fetchone()
             if not row or row[0]!=route_id:
                 return False
@@ -602,7 +603,7 @@ class LiveJourneyMatching:
                         if identity not in moving_away:
                             moving_away.append(identity)
                 continue  # vehicle has already passed this origin on this route
-            with sqlite3.connect(self.database) as db:
+            with connect_timetable(self.database) as db:
                 db.row_factory=sqlite3.Row
                 rows=db.execute("SELECT stop_id,name,lat,lon FROM stops WHERE stop_id IN (%s)" %
                     ",".join("?" for _ in set(local_ids)),tuple(dict.fromkeys(local_ids))).fetchall()
@@ -1097,7 +1098,7 @@ class LiveJourneyMatching:
             return []
         origin_ids, destination_ids = {s.id for s in origins}, {s.id for s in destinations}
         found: dict[tuple[str, str, str, str], Journey] = {}
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             db.row_factory = sqlite3.Row
             for vehicle in feed.records:
                 if not isinstance(vehicle, LiveVehicle) or not self._is_vehicle_fresh(vehicle, now_utc):

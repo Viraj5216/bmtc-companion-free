@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sqlite3
+from app.transit.database import connect_timetable
 import threading
 import time
 from functools import lru_cache
@@ -204,7 +205,7 @@ class JourneyService(LiveJourneyMatching):
         return True
 
     def _load_route_patterns(self, route_id: str) -> list[list[tuple[int, str]]]:
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             rows = db.execute("""select st.trip_id,st.seq,st.stop_id from stop_times st
                 join trips t on t.trip_id=st.trip_id where t.route_id=? order by st.trip_id,st.seq""", (route_id,))
             grouped: dict[str, list[tuple[int, str]]] = {}
@@ -214,7 +215,7 @@ class JourneyService(LiveJourneyMatching):
         return [list(pairs) for pairs in unique]
 
     def _load_trip_schedules(self, route_id: str):
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             rows=db.execute("""SELECT t.trip_id,st.stop_id,st.arrival,st.departure
                 FROM trips t JOIN stop_times st ON st.trip_id=t.trip_id
                 WHERE t.route_id=? ORDER BY t.trip_id,st.seq""", (route_id,))
@@ -268,7 +269,7 @@ class JourneyService(LiveJourneyMatching):
         latest=max(source["source_ready_at"] for source in sources)+timedelta(seconds=max_wait_seconds-180)
         best={}
         partial=False
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             db.row_factory=sqlite3.Row
             if math.isfinite(deadline):
                 db.set_progress_handler(lambda: int(time.monotonic()>=deadline),10000)
@@ -923,7 +924,7 @@ class JourneyService(LiveJourneyMatching):
         dates = service_dates_for_window(now_ist, 7)
         window_sql, window_params = Planner._calendar_window_sql("c", dates)
         marks = ",".join("?" for _ in stop_ids)
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(f"""
                 SELECT t.trip_id,t.route_id,t.direction_id,st.stop_id,st.seq,st.arrival,st.departure,
@@ -1276,7 +1277,7 @@ class JourneyService(LiveJourneyMatching):
             progress=None
             sequence=[]
             if bus.get("trip_mapping")=="VERIFIED" and bus.get("local_trip_id"):
-                with sqlite3.connect(self.database) as db:
+                with connect_timetable(self.database) as db:
                     rows=db.execute("""SELECT st.stop_id,s.name FROM stop_times st JOIN stops s ON s.stop_id=st.stop_id
                         WHERE st.trip_id=? ORDER BY st.seq""",(bus["local_trip_id"],)).fetchall()
                 sequence=[{"local_stop_id":row[0],"live_stop_id":None,"name":row[1]} for row in rows]

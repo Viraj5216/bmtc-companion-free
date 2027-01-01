@@ -1,6 +1,7 @@
 import os
 import re
 import sqlite3
+from app.transit.database import connect_timetable
 import threading
 import time
 from difflib import SequenceMatcher
@@ -68,7 +69,7 @@ def _get_stop_suggestion_index():
     with _stop_suggestion_lock:
         if _stop_suggestion_index and _stop_suggestion_index[0]==version:
             return _stop_suggestion_index[1],_stop_suggestion_index[2]
-        with sqlite3.connect(journey_service.database) as db:
+        with connect_timetable(journey_service.database) as db:
             source_rows=db.execute("SELECT stop_id,name,lat,lon FROM stops").fetchall()
         rows=[]
         postings: dict[str,set[int]]={}

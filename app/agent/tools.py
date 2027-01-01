@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 import re
 import sqlite3
+from app.transit.database import connect_timetable
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -290,7 +291,7 @@ class TransitToolRegistry:
         try:
             return self.service.planner._resolve_stop_group(query), None
         except AmbiguousStop as exc:
-            with sqlite3.connect(self.database) as db:
+            with connect_timetable(self.database) as db:
                 db.row_factory = sqlite3.Row
                 marks = ",".join("?" for _ in exc.matches)
                 rows = db.execute(f"SELECT stop_id,name,lat,lon FROM stops WHERE name IN ({marks}) ORDER BY name,stop_id", exc.matches).fetchall()
@@ -300,7 +301,7 @@ class TransitToolRegistry:
         except NoSuchStop:
             compact_query=re.sub(r"[^a-z0-9]+","",query.casefold())
             if len(compact_query)>=6:
-                with sqlite3.connect(self.database) as db:
+                with connect_timetable(self.database) as db:
                     labels=[str(row[0]) for row in db.execute("SELECT DISTINCT name FROM stops").fetchall()]
                 canonical={re.sub(r"\s+-\s+platform\s+[^-]+$","",label,flags=re.I) for label in labels
                            if re.sub(r"[^a-z0-9]+","",label.casefold()).endswith(compact_query)}
@@ -327,7 +328,7 @@ class TransitToolRegistry:
         if not stop_ids:
             return []
         marks=",".join("?" for _ in stop_ids)
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             names={str(stop_id):str(name) for stop_id,name in db.execute(
                 f"SELECT stop_id,name FROM stops WHERE stop_id IN ({marks})",stop_ids).fetchall()}
         endpoints=[]
@@ -345,7 +346,7 @@ class TransitToolRegistry:
 
     def search_routes(self,args:SearchRoutesInput)->dict[str,Any]:
         query_key=re.sub(r"[^a-z0-9]+","",args.query.casefold())
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             rows=db.execute("SELECT route_id,short_name,long_name FROM routes WHERE short_name IS NOT NULL ORDER BY short_name,route_id").fetchall()
         matches=[]
         for route_id,short_name,long_name in rows:
@@ -382,7 +383,7 @@ class TransitToolRegistry:
                                  if len(term)>=3 and term not in ignored))
         if not terms:
             terms=[re.sub(r"[^a-z0-9]+","",args.service_query.casefold())]
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             db.row_factory=sqlite3.Row
             route_rows=db.execute("SELECT route_id,short_name,long_name FROM routes WHERE short_name IS NOT NULL ORDER BY short_name,route_id").fetchall()
             stop_ids=tuple(dict.fromkeys(origin_ids|destination_ids))
@@ -404,7 +405,7 @@ class TransitToolRegistry:
             pattern_stop_ids=tuple(dict.fromkeys(stop_id for pattern in patterns for _seq,stop_id in pattern))
             if pattern_stop_ids:
                 pattern_marks=",".join("?" for _ in pattern_stop_ids)
-                with sqlite3.connect(self.database) as db:
+                with connect_timetable(self.database) as db:
                     stop_names.update({str(stop_id):str(name) for stop_id,name in db.execute(
                         f"SELECT stop_id,name FROM stops WHERE stop_id IN ({pattern_marks})",pattern_stop_ids).fetchall()})
             segments=[]
@@ -445,7 +446,7 @@ class TransitToolRegistry:
             service_dates=[target.date()] if requested else [target.date()+timedelta(days=offset) for offset in range(8)]
             query_marks_origin=",".join("?" for _ in origin_ids)
             query_marks_destination=",".join("?" for _ in destination_ids)
-            with sqlite3.connect(self.database) as db:
+            with connect_timetable(self.database) as db:
                 db.row_factory=sqlite3.Row
                 rows=db.execute(f"""SELECT t.trip_id,t.service_id,o.stop_id AS boarding_stop_id,
                         o.seq AS boarding_sequence,o.departure AS scheduled_departure,
@@ -505,7 +506,7 @@ class TransitToolRegistry:
             return self._envelope("get_routes_at_stop","not_found","static_gtfs",STATIC_SOURCE,
                 {"stop_name":args.stop_name,"routes":[]})
         marks=",".join("?" for _ in stop_ids)
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             rows=db.execute(f"""SELECT DISTINCT r.route_id,r.short_name,r.long_name
                 FROM stop_times st JOIN trips t ON t.trip_id=st.trip_id
                 JOIN routes r ON r.route_id=t.route_id
@@ -563,7 +564,7 @@ class TransitToolRegistry:
                 return error
         else:
             origins = destinations = None
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             db.row_factory = sqlite3.Row
             route = db.execute("SELECT route_id,short_name,long_name FROM routes WHERE route_id=?",(args.route_id,)).fetchone()
             if not route:
@@ -684,7 +685,7 @@ class TransitToolRegistry:
             date_params.extend([stamp,stamp]);service_date+=timedelta(days=1)
         route_clause=" AND t.route_id=?" if route_id else ""
         params:list[Any]=list(stop_ids)+([route_id] if route_id else [])+date_params
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             db.row_factory=sqlite3.Row
             rows=db.execute(f"""SELECT t.trip_id,t.route_id,t.direction_id,st.stop_id,st.seq,st.arrival,st.departure,
                     r.short_name,r.long_name,c.monday,c.tuesday,c.wednesday,c.thursday,c.friday,c.saturday,c.sunday,c.start_date,c.end_date
@@ -763,7 +764,7 @@ class TransitToolRegistry:
         if args.route_id:
             params.append(args.route_id)
         params.extend([service_date.strftime("%Y%m%d")]*2)
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             db.row_factory=sqlite3.Row
             rows=db.execute(f"""SELECT t.trip_id,t.route_id,t.direction_id,st.stop_id,st.arrival,st.departure,
                     r.short_name,r.long_name,c.monday,c.tuesday,c.wednesday,c.thursday,c.friday,c.saturday,c.sunday,
@@ -789,7 +790,7 @@ class TransitToolRegistry:
         next_departures=[item for item in departures if datetime.fromisoformat(item["scheduled_departure_at_stop"])>=now]
         selected={item["trip_id"]:item for item in
             ([departures[0],departures[-1]] if departures else [])+next_departures[:10]}
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             for item in selected.values():
                 sequence=self.service.planner._trip_sequence(db,item["trip_id"],0,100000)
                 item["direction_from"]=sequence[0].name if sequence else None
@@ -829,7 +830,7 @@ class TransitToolRegistry:
                 JOIN stop_times a ON a.trip_id=t.trip_id JOIN stop_times b ON b.trip_id=t.trip_id
                 WHERE t.route_id IN ({route_marks}) AND a.stop_id IN ({origin_marks}) AND b.stop_id IN ({dest_marks})
                   AND a.seq<b.seq AND a.departure IS NOT NULL AND b.arrival IS NOT NULL"""
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             db.row_factory=sqlite3.Row
             rows=db.execute(sql,(*route_ids,*origin_ids,*dest_ids)).fetchall()
         found=[]

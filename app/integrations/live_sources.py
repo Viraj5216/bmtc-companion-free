@@ -12,6 +12,7 @@ import logging
 import threading
 import time
 from typing import Any, Protocol
+from app.transit.database import connect_timetable
 
 logger=logging.getLogger(__name__)
 
@@ -224,8 +225,7 @@ class ReclaimCitySource:
             sequence_valid=False
             position_consistent=False
             if local_trip and local_route and local_stop and vehicle.current_stop_sequence is not None:
-                import sqlite3
-                with sqlite3.connect(self.database) as db:
+                with connect_timetable(self.database) as db:
                     trip_row=db.execute("SELECT route_id FROM trips WHERE trip_id=?",(local_trip,)).fetchone()
                     stop_row=db.execute("SELECT lat,lon FROM stops WHERE stop_id=?",(local_stop,)).fetchone()
                     route_stops=db.execute("""SELECT s.stop_id,s.lat,s.lon FROM stop_times st
@@ -242,8 +242,7 @@ class ReclaimCitySource:
                     position_consistent=nearest<=1500
             route_name = None
             if local_route:
-                import sqlite3
-                with sqlite3.connect(self.database) as db:
+                with connect_timetable(self.database) as db:
                     row = db.execute("SELECT short_name,long_name FROM routes WHERE route_id=?", (local_route,)).fetchone()
                 route_name = (row[0] or row[1]) if row else None
             buses.append({"vehicle_id": vehicle.vehicle_id or vehicle.entity_id,

@@ -6,7 +6,7 @@ COPY frontend/web/ ./
 RUN VITE_API_URL=/ npm run build
 
 FROM python:3.13-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 BMTC_IMMUTABLE_DATABASE=1
 WORKDIR /app
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt

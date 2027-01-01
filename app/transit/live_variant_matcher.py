@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import math
 import re
 import sqlite3
+from app.transit.database import connect_timetable
 
 
 def normalize_route_label(value: str | None) -> str:
@@ -52,7 +53,7 @@ class GTFSVariantIndex:
     def __init__(self, database: str):
         self.database = database
         self._by_label: dict[str, list[str]] = {}
-        with sqlite3.connect(database) as db:
+        with connect_timetable(database) as db:
             self._route_ids={str(row[0]) for row in db.execute("SELECT route_id FROM routes")}
             for route_id,short_name in db.execute("SELECT route_id,short_name FROM routes"):
                 label=normalize_route_label(short_name)
@@ -65,7 +66,7 @@ class GTFSVariantIndex:
 
     def _load(self, route_id: str) -> tuple[RouteVariant, ...]:
         grouped: dict[tuple, dict] = {}
-        with sqlite3.connect(self.database) as db:
+        with connect_timetable(self.database) as db:
             rows = db.execute("""SELECT r.route_id,r.short_name,r.long_name,t.direction_id,t.trip_id,
                     st.seq,st.stop_id,s.name,s.lat,s.lon,st.departure,st.arrival
                 FROM routes r JOIN trips t ON t.route_id=r.route_id

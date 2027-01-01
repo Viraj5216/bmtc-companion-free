@@ -2,6 +2,7 @@
 from bisect import bisect_left
 from collections import defaultdict
 import sqlite3
+from app.transit.database import connect_timetable
 import math
 import os
 from datetime import date, datetime, time, timedelta
@@ -94,16 +95,17 @@ class Planner:
         # Migrate existing imported databases with the covering index needed
         # for stop-anchored transfer expansion. This is idempotent and never
         # rewrites GTFS records.
-        db=sqlite3.connect(database)
-        try:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stop_times'").fetchone():
-                db.execute("CREATE INDEX IF NOT EXISTS ix_stop_times_stop_trip_seq ON stop_times(stop_id,trip_id,seq)")
-                db.execute("CREATE INDEX IF NOT EXISTS ix_stop_times_stop_departure ON stop_times(stop_id, COALESCE(NULLIF(departure,''),arrival))")
-        finally:
-            db.close()
+        if os.getenv("BMTC_IMMUTABLE_DATABASE") != "1":
+            db=connect_timetable(database)
+            try:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stop_times'").fetchone():
+                    db.execute("CREATE INDEX IF NOT EXISTS ix_stop_times_stop_trip_seq ON stop_times(stop_id,trip_id,seq)")
+                    db.execute("CREATE INDEX IF NOT EXISTS ix_stop_times_stop_departure ON stop_times(stop_id, COALESCE(NULLIF(departure,''),arrival))")
+            finally:
+                db.close()
 
     def _db(self):
-        db = sqlite3.connect(self.database)
+        db = connect_timetable(self.database)
         db.row_factory = sqlite3.Row
         return db
 
