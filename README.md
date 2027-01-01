@@ -8,33 +8,27 @@
 
 <p><em>Illustrative fleet artwork; not a verified BMTC fleet inventory.</em></p>
 
-### Plan a BMTC ride across Bengaluru—with live stop information when the feed can verify it.
+### Plan a BMTC ride across Bengaluru
 
-**Schedules first. Live when available. Clear when uncertain.**
+**Compare routes, check live arrivals and ask about your journey.**
+
+[Hosted app](https://bmtc-companion-free.onrender.com/) · [Local setup](#run-locally) · [Screenshots](#screenshots)
 
 </div>
 
 ## About
 
-BMTC Companion is an independent Bengaluru bus planning app. It brings live stop arrivals, timetable based journey planning and a conversational assistant into one interface. Riders can compare direct and transfer options, check the reported bus direction and see when an arrival is an estimate.
+BMTC Companion brings Bengaluru bus schedules, live stop arrivals and journey planning into one app. Search between stops to compare direct and transfer options, check the direction of an approaching bus, or ask the assistant a question in everyday language.
 
 The web app uses React and TypeScript. A FastAPI backend searches the GTFS timetable in SQLite and combines it with Reclaim City live data. Gemini can explain the results through the same journey tools.
 
 > This is an independent project. It is not operated by or affiliated with BMTC.
 
-## What you can do
-
-- **Live buses:** see route arrivals and fresh GPS positions reported near a selected stop. The live board refreshes while open.
-- **Journey planning:** find direct journeys and timetable-based transfers, including ordered stops and estimated interchange details.
-- **Ask BMTC AI:** ask about a journey or stop in natural language. The assistant uses the same read-only journey and live-data tools as the planner. Gemini is optional; deterministic planning remains available without it.
-- **Find nearby stops:** optionally share a one-time location fix and choose a nearby GTFS stop. Coordinates are not saved.
-- **English and Kannada:** switch the commuter interface language.
-
 ## Screenshots
 
 ### Live buses
 
-See upcoming arrivals, the reported direction and whether a route can reach the selected destination.
+See upcoming arrivals, the reported direction and how a route could reach your selected destination.
 
 ![Live buses showing route directions, arrival estimates and journey types](docs/screenshots/live-buses.png)
 
@@ -49,6 +43,25 @@ Compare direct and transfer options, boarding estimates, destination arrival est
 Ask about journeys in everyday language, including future departures and flyover services.
 
 ![Ask BMTC AI answering a journey question and a follow-up about flyover buses](docs/screenshots/ask-bmtc-ai.png)
+
+## What you can do
+
+- **Live buses:** see route arrivals and fresh GPS positions reported near a selected stop. The live board refreshes while open.
+- **Journey planning:** find direct journeys and timetable-based transfers, including ordered stops and estimated interchange details.
+- **Ask BMTC AI:** ask about a journey or stop in natural language. The assistant uses the same read-only journey and live-data tools as the planner. Gemini is optional; deterministic planning remains available without it.
+- **Find nearby stops:** optionally share a one-time location fix and choose a nearby GTFS stop. Coordinates are not saved.
+- **English and Kannada:** switch the commuter interface language.
+
+## Example questions
+
+```text
+When does the next bus from Huskur Gate to Central Silk Board leave?
+Is there a direct bus from Jayanagar to Whitefield?
+Are there any flyover buses from Huskur Gate to Silk Board at 8 am?
+What is the fastest way from Banashankari to Hebbal?
+```
+
+The planner also works through the stop search form. The interface supports English and Kannada.
 
 ## How to read the results
 
@@ -67,7 +80,7 @@ flowchart LR
     Web --> API[FastAPI journey service]
     API --> GTFS[(GTFS SQLite timetable)]
     API --> Live[Reclaim City live feed]
-    Web -. natural-language question .-> Gemini[Optional Gemini assistant]
+    API --> Gemini[Optional Gemini assistant]
     Gemini --> API
 ```
 
